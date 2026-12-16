@@ -12,6 +12,20 @@
 
 ---
 
+<div align="center">
+
+## ⚡ 本项目由「讯飞 Loomy AI 办公」辅助开发
+
+从架构设计、Go 代码编写，到界面美化与调试，全程由 **讯飞 Loomy AI** 协作完成。
+
+> 🎁 现在体验，**每日赠送价值 19 元的 5000 积分**
+
+[**🚀 点此体验讯飞 Loomy AI / 领取积分**](https://loomy.cgref.cn/s/59ngj5xnr2)
+
+</div>
+
+---
+
 ## ⚠️ 关于本项目（请先看这里）
 
 本项目是开源项目 [**zsh-cn/ghx**](https://github.com/zsh-cn/ghx) 的**修改与美化版本**，不是官方版本，与原作者无从属关系。
@@ -159,3 +173,4 @@ wails dev
 - 本项目基于 [zsh-cn/ghx](https://github.com/zsh-cn/ghx) 的思路与默认域名清单重写，感谢原作者 **臻世好** 的开源工作。
 - 采用 [MIT License](LICENSE)，保留原作者版权声明。
 - 界面图标由本项目设计。
+- 本项目的重写与美化由 [讯飞 Loomy AI 办公](https://loomy.cgref.cn/s/59ngj5xnr2) 辅助完成（[领取每日 5000 积分](https://loomy.cgref.cn/s/59ngj5xnr2)）。
