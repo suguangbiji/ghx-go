@@ -73,7 +73,7 @@
 
 ## 使用方法
 
-1. 从 [Releases](../../releases) 下载最新的 `GHX加速助手-vX.X.X.exe`
+1. 从 [Releases](https://github.com/suguangbiji/ghx-go/releases) 下载最新的安装包（`GHX-Accelerator-vX.X.X-x64.exe`）
 2. 双击运行，**在 UAC 弹窗点「是」**（接管 hosts 需要管理员权限）
 3. 界面显示「加速中」即生效，打开 GitHub 即可
 4. 退出软件会自动还原系统设置
@@ -91,8 +91,8 @@
 go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
 # 2. 克隆并构建
-git clone https://github.com/<你的用户名>/<仓库名>.git
-cd <仓库名>
+git clone https://github.com/suguangbiji/ghx-go.git
+cd ghx-go
 wails build
 
 # 产物在 build/bin/
