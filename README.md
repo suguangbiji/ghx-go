@@ -15,9 +15,7 @@
 <!-- 合作推广：千问办公 PC 端 -->
 <div align="center">
 
-<a href="https://qwenwork.cn/download?utm_source=funianqi&amp;utm_content=banner34" target="_blank" rel="noopener">
-  <img src="docs/qwenwork-banner.png" alt="千问办公 PC 端 — 阿里千问 × 钉钉生态，一句话做文档 / 表格 / PPT，免费下载" width="880">
-</a>
+[![千问办公 PC 端 — 阿里千问 × 钉钉生态，一句话做文档 / 表格 / PPT，免费下载](docs/qwenwork-banner.png)](https://qwenwork.cn/download?utm_source=funianqi&utm_content=banner34)
 
 </div>
 
