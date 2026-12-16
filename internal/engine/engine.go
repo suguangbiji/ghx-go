@@ -1,0 +1,924 @@
+package engine
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"ghx/internal/config"
+	"ghx/internal/dnsx"
+	"ghx/internal/hostsx"
+	"ghx/internal/logx"
+	"ghx/internal/resolver"
+)
+
+// 模式
+const (
+	ModeHosts  = "hosts"
+	ModeSystem = "system"
+	ModeProxy  = "proxy"
+)
+
+// Settings 全部可持久化的设置
+type Settings struct {
+	Mode               string   `json:"mode"`
+	DNSServers         []string `json:"dnsServers"`
+	MaxCandidates      int      `json:"maxCandidates"`
+	MeasureConcurrency int      `json:"measureConcurrency"`
+	ConnectTimeout     float64  `json:"connectTimeout"`
+	SpeedTimeout       float64  `json:"speedTimeout"`
+	RefreshInterval    float64  `json:"refreshInterval"`
+	RetryAttempts      int      `json:"retryAttempts"`
+	IPv6               string   `json:"ipv6"`
+	LogLevel           string   `json:"logLevel"`
+	Autostart          bool     `json:"autostart"`
+	RestoreOnExit      bool     `json:"restoreOnExit"`
+	ProxyPort          int      `json:"proxyPort"`
+	StartOnLaunch      bool     `json:"startOnLaunch"`
+	ExtraPorts         bool     `json:"extraPorts"`
+}
+
+// DefaultSettings 默认设置
+func DefaultSettings() Settings {
+	return Settings{
+		Mode:               ModeHosts,
+		DNSServers:         append([]string(nil), config.DefaultDNSServers...),
+		MaxCandidates:      8,
+		MeasureConcurrency: 6,
+		ConnectTimeout:     4,
+		SpeedTimeout:       4,
+		RefreshInterval:    30,
+		RetryAttempts:      3,
+		IPv6:               "auto",
+		LogLevel:           "Info",
+		Autostart:          false,
+		RestoreOnExit:      true,
+		ProxyPort:          17890,
+		StartOnLaunch:      true,
+		ExtraPorts:         true,
+	}
+}
+
+// Normalize 修正非法值
+func (s *Settings) Normalize() {
+	def := DefaultSettings()
+	switch s.Mode {
+	case ModeHosts, ModeSystem, ModeProxy:
+	default:
+		s.Mode = def.Mode
+	}
+	if len(s.DNSServers) == 0 {
+		s.DNSServers = def.DNSServers
+	}
+	if s.MaxCandidates < 2 || s.MaxCandidates > 32 {
+		s.MaxCandidates = def.MaxCandidates
+	}
+	if s.MeasureConcurrency < 1 || s.MeasureConcurrency > 64 {
+		s.MeasureConcurrency = def.MeasureConcurrency
+	}
+	if s.ConnectTimeout < 1 || s.ConnectTimeout > 30 {
+		s.ConnectTimeout = def.ConnectTimeout
+	}
+	if s.SpeedTimeout < 1 || s.SpeedTimeout > 30 {
+		s.SpeedTimeout = def.SpeedTimeout
+	}
+	if s.RefreshInterval < 10 || s.RefreshInterval > 600 {
+		s.RefreshInterval = def.RefreshInterval
+	}
+	if s.RetryAttempts < 1 || s.RetryAttempts > 5 {
+		s.RetryAttempts = def.RetryAttempts
+	}
+	switch s.IPv6 {
+	case "auto", "on", "off":
+	default:
+		s.IPv6 = "auto"
+	}
+	switch s.LogLevel {
+	case "Trace", "Debug", "Info", "Warn", "Error":
+	default:
+		s.LogLevel = "Info"
+	}
+	if s.ProxyPort < 1024 || s.ProxyPort > 65000 {
+		s.ProxyPort = def.ProxyPort
+	}
+}
+
+// Status 界面状态
+type Status struct {
+	Running    bool           `json:"running"`
+	Mode       string         `json:"mode"`
+	StartedAt  string         `json:"startedAt"`
+	UptimeSec  int64          `json:"uptimeSec"`
+	Conns      int64          `json:"conns"`
+	Active     int64          `json:"active"`
+	BytesUp    int64          `json:"bytesUp"`
+	BytesDown  int64          `json:"bytesDown"`
+	Failures   int64          `json:"failures"`
+	Ports      map[string]int `json:"ports"`
+	Elevated   bool           `json:"elevated"`
+	CanHosts   bool           `json:"canHosts"`
+	Progress   [2]int         `json:"progress"`
+	Message    string         `json:"message"`
+	HostsRows  []resolver.Row `json:"hostsRows"`
+	HostsBlock bool           `json:"hostsBlock"`
+	ModeLabel  string         `json:"modeLabel"`
+}
+
+// Engine 加速引擎
+type Engine struct {
+	mu      sync.Mutex
+	st      Settings
+	dns     *dnsx.Resolver
+	res     *resolver.Resolver
+	running bool
+	started time.Time
+	msg     string
+
+	listeners []net.Listener
+	conns     map[net.Conn]struct{}
+	proxySnap hostsx.ProxySnapshot
+	hostsOn   bool
+	proxyOn   bool
+
+	connsTotal  atomic.Int64
+	active      atomic.Int64
+	bytesUp     atomic.Int64
+	bytesDown   atomic.Int64
+	failures    atomic.Int64
+	progressNow atomic.Int64
+	progressAll atomic.Int64
+
+	// 每个域名的命中次数（界面展示用）
+	hitMu sync.Mutex
+	hits  map[string]int64
+}
+
+// New 创建引擎
+func New(settings Settings) *Engine {
+	settings.Normalize()
+	e := &Engine{st: settings, hits: map[string]int64{}, conns: map[net.Conn]struct{}{}}
+	e.dns = dnsx.New(settings.DNSServers)
+	e.res = resolver.New(e.dns, e.resolverOptions())
+	logx.Level = settings.LogLevel
+	return e
+}
+
+func (e *Engine) resolverOptions() resolver.Options {
+	s := e.st
+	return resolver.Options{
+		MaxCandidates:      s.MaxCandidates,
+		MeasureConcurrency: s.MeasureConcurrency,
+		ConnectTimeout:     time.Duration(s.ConnectTimeout * float64(time.Second)),
+		SpeedTimeout:       time.Duration(s.SpeedTimeout * float64(time.Second)),
+		IPv6:               s.IPv6,
+		RefreshInterval:    time.Duration(s.RefreshInterval * float64(time.Second)),
+	}
+}
+
+// Settings 返回当前设置副本
+func (e *Engine) Settings() Settings {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.st
+	s.DNSServers = append([]string(nil), s.DNSServers...)
+	return s
+}
+
+// ApplySettings 更新设置（未运行时即时生效）
+func (e *Engine) ApplySettings(s Settings) {
+	s.Normalize()
+	e.mu.Lock()
+	restartNeeded := e.running && (s.Mode != e.st.Mode || s.ProxyPort != e.st.ProxyPort)
+	e.st = s
+	running := e.running
+	e.mu.Unlock()
+
+	logx.Level = s.LogLevel
+	e.dns.SetServers(s.DNSServers)
+	e.res.SetOptions(e.resolverOptions())
+	if restartNeeded {
+		logx.Info("引擎", "运行参数变化，正在重启加速")
+		_ = e.Stop()
+		if err := e.Start(); err != nil {
+			logx.Error("引擎", "重启失败：%v", err)
+		}
+	} else if !running {
+		logx.Debug("引擎", "设置已更新")
+	}
+}
+
+// Running 是否运行中
+func (e *Engine) Running() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.running
+}
+
+// Rows 候选表（界面用）
+func (e *Engine) Rows() []resolver.Row {
+	return e.res.Rows(config.HostsForWrite())
+}
+
+// Logs 供界面拉取日志
+func (e *Engine) Status() Status {
+	e.mu.Lock()
+	st := Status{
+		Running:    e.running,
+		Mode:       e.st.Mode,
+		Message:    e.msg,
+		Elevated:   hostsx.IsElevated(),
+		CanHosts:   hostsx.CanWriteHosts(),
+		HostsBlock: hostsx.HasBlock(),
+	}
+	if e.running && !e.started.IsZero() {
+		st.StartedAt = e.started.Format("15:04:05")
+		st.UptimeSec = int64(time.Since(e.started).Seconds())
+	}
+	st.ModeLabel = modeLabel(e.st.Mode)
+	ports := map[string]int{}
+	for _, l := range e.listeners {
+		addr := l.Addr().(*net.TCPAddr)
+		ports[lname(addr.Port)] = addr.Port
+	}
+	st.Ports = ports
+	e.mu.Unlock()
+
+	st.Conns = e.connsTotal.Load()
+	st.Active = e.active.Load()
+	st.BytesUp = e.bytesUp.Load()
+	st.BytesDown = e.bytesDown.Load()
+	st.Failures = e.failures.Load()
+	st.Progress = [2]int{int(e.progressNow.Load()), int(e.progressAll.Load())}
+	st.HostsRows = e.Rows()
+	return st
+}
+
+func modeLabel(mode string) string {
+	switch mode {
+	case ModeHosts:
+		return "hosts 接管"
+	case ModeSystem:
+		return "系统代理"
+	case ModeProxy:
+		return "正向代理"
+	}
+	return mode
+}
+
+func lname(port int) string {
+	switch port {
+	case config.HTTPSPort:
+		return "https"
+	case config.HTTPPort:
+		return "http"
+	case config.SSHPort:
+		return "ssh"
+	case config.GITPort:
+		return "git"
+	}
+	return "proxy"
+}
+
+// Start 启动加速
+func (e *Engine) Start() error {
+	e.mu.Lock()
+	if e.running {
+		e.mu.Unlock()
+		return nil
+	}
+	st := e.st
+	e.mu.Unlock()
+
+	var listeners []net.Listener
+	cleanup := func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}
+
+	switch st.Mode {
+	case ModeHosts:
+		if !hostsx.CanWriteHosts() {
+			e.setMsg("需要管理员权限才能接管 hosts")
+			return errors.New("当前不是管理员身份，无法写入 hosts。可以右上方「以管理员重启」，或改用「系统代理」模式")
+		}
+		httpsL, err := listen(config.HTTPSPort)
+		if err != nil {
+			e.setMsg("443 端口被占用")
+			return fmt.Errorf("443 端口被占用，无法接管 HTTPS：%v", err)
+		}
+		listeners = append(listeners, httpsL)
+		if st.ExtraPorts {
+			if l, err := listen(config.HTTPPort); err == nil {
+				listeners = append(listeners, l)
+			} else {
+				logx.Warn("引擎", "80 端口不可用，HTTP 明文请求不再接管")
+			}
+			if l, err := listen(config.SSHPort); err == nil {
+				listeners = append(listeners, l)
+			} else {
+				logx.Debug("引擎", "22 端口不可用，git over SSH 直连系统")
+			}
+			if l, err := listen(config.GITPort); err == nil {
+				listeners = append(listeners, l)
+			}
+		}
+		if err := hostsx.Apply(config.HostsForWrite()); err != nil {
+			cleanup()
+			e.setMsg(err.Error())
+			return err
+		}
+		e.mu.Lock()
+		e.hostsOn = true
+		e.mu.Unlock()
+		hostsx.FlushDNS()
+		logx.Info("引擎", "已接管 %d 个 GitHub 域名的解析", len(config.HostsForWrite()))
+
+	case ModeSystem, ModeProxy:
+		l, err := listen(st.ProxyPort)
+		if err != nil {
+			e.setMsg("代理端口被占用")
+			return fmt.Errorf("代理端口 %d 被占用，请在设置里换一个：%v", st.ProxyPort, err)
+		}
+		listeners = append(listeners, l)
+		if st.Mode == ModeSystem {
+			snap := hostsx.SnapshotProxy()
+			override := strings.Join(append([]string{"<local>", "localhost", "127.*"}, config.HostsForWrite()...), ";")
+			if err := hostsx.EnableSystemProxy(st.ProxyPort, override); err != nil {
+				_ = l.Close()
+				e.setMsg(err.Error())
+				return err
+			}
+			e.mu.Lock()
+			e.proxySnap = snap
+			e.proxyOn = true
+			e.mu.Unlock()
+			logx.Info("引擎", "系统代理已指向 127.0.0.1:%d", st.ProxyPort)
+		} else {
+			logx.Info("引擎", "正向代理监听 127.0.0.1:%d（按需手动配置）", st.ProxyPort)
+		}
+	}
+
+	// 先清掉上次异常退出留下的 hosts 块（hosts 模式自己会重新写）
+	if st.Mode != ModeHosts && hostsx.HasBlock() {
+		_ = hostsx.Restore()
+		hostsx.FlushDNS()
+	}
+
+	e.mu.Lock()
+	e.listeners = listeners
+	e.running = true
+	e.started = time.Now()
+	e.msg = ""
+	conns := e.conns
+	e.mu.Unlock()
+
+	for _, l := range listeners {
+		go e.accept(l)
+	}
+
+	e.progressNow.Store(0)
+	e.progressAll.Store(int64(len(config.HostsForWrite())))
+	e.res.Start(config.HostsForWrite, func(done, total int) {
+		e.progressNow.Store(int64(done))
+		e.progressAll.Store(int64(total))
+	})
+	_ = conns
+	return nil
+}
+
+// Stop 停止加速并还原系统状态
+func (e *Engine) Stop() error {
+	e.mu.Lock()
+	if !e.running {
+		e.mu.Unlock()
+		return nil
+	}
+	e.running = false
+	listeners := e.listeners
+	e.listeners = nil
+	hostsOn := e.hostsOn
+	proxyOn := e.proxyOn
+	snap := e.proxySnap
+	e.hostsOn = false
+	e.proxyOn = false
+	conns := make([]net.Conn, 0, len(e.conns))
+	for c := range e.conns {
+		conns = append(conns, c)
+	}
+	e.mu.Unlock()
+
+	e.res.Stop()
+	for _, l := range listeners {
+		_ = l.Close()
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	if hostsOn {
+		if err := hostsx.Restore(); err != nil {
+			logx.Warn("引擎", "还原 hosts 失败：%v", err)
+		} else {
+			hostsx.FlushDNS()
+			logx.Info("引擎", "已还原 hosts")
+		}
+	}
+	if proxyOn {
+		hostsx.RestoreSystemProxy(snap)
+		logx.Info("引擎", "已还原系统代理")
+	}
+	e.setMsg("已停止")
+	logx.Info("引擎", "加速已停止")
+	return nil
+}
+
+// 兼容运行中的重启：resolver 的 stop 通道只能关一次，所以重建它
+func (e *Engine) rebuildResolver() {
+	e.res = resolver.New(e.dns, e.resolverOptions())
+}
+
+func (e *Engine) setMsg(m string) {
+	e.mu.Lock()
+	e.msg = m
+	e.mu.Unlock()
+}
+
+func listen(port int) (net.Listener, error) {
+	return net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+}
+
+func (e *Engine) track(c net.Conn) {
+	e.mu.Lock()
+	e.conns[c] = struct{}{}
+	e.mu.Unlock()
+	e.connsTotal.Add(1)
+	e.active.Add(1)
+}
+
+func (e *Engine) untrack(c net.Conn) {
+	e.mu.Lock()
+	delete(e.conns, c)
+	e.mu.Unlock()
+	e.active.Add(-1)
+	_ = c.Close()
+}
+
+func (e *Engine) accept(l net.Listener) {
+	port := l.Addr().(*net.TCPAddr).Port
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		switch port {
+		case config.HTTPSPort, config.SSHPort, config.GITPort:
+			go e.handleTLS(c)
+		case config.HTTPPort:
+			go e.handlePlain(c)
+		default:
+			go e.handleProxy(c)
+		}
+	}
+}
+
+// handleTLS TLS 直通：读出 SNI，按优选地址转发整条连接
+func (e *Engine) handleTLS(c net.Conn) {
+	e.track(c)
+	defer e.untrack(c)
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+	buf := make([]byte, 8192)
+	read := 0
+	host := ""
+	for read < len(buf) {
+		n, err := c.Read(buf[read:])
+		if n > 0 {
+			read += n
+			host = sniOf(buf[:read])
+			if host != "" || read >= 1024 {
+				break
+			}
+		}
+		if err != nil {
+			return
+		}
+		if host != "" {
+			break
+		}
+	}
+	_ = c.SetDeadline(time.Time{})
+
+	port := 443
+	if lp := c.LocalAddr().(*net.TCPAddr).Port; lp == config.SSHPort {
+		port = 22
+	} else if lp == config.GITPort {
+		port = 9418
+	}
+	if host == "" {
+		// 没有 SNI（少见）：按 github.com 优选地址兜底
+		host = portName(port)
+	}
+	up := e.dialBest(host, port)
+	if up == nil {
+		return
+	}
+	defer func() { _ = up.Close() }()
+	if _, err := up.Write(buf[:read]); err != nil {
+		return
+	}
+	e.countHit(host)
+	e.pipe(c, up)
+}
+
+// handlePlain 80 端口明文：读请求头取 Host，再整条转发
+func (e *Engine) handlePlain(c net.Conn) {
+	e.track(c)
+	defer e.untrack(c)
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+	buf := make([]byte, 16384)
+	read := 0
+	host := ""
+	for read < len(buf) {
+		n, err := c.Read(buf[read:])
+		if n > 0 {
+			read += n
+			host = hostOfHTTP(buf[:read])
+			if host != "" || read >= 4096 {
+				break
+			}
+		}
+		if err != nil {
+			return
+		}
+		if host != "" {
+			break
+		}
+	}
+	_ = c.SetDeadline(time.Time{})
+	if host == "" {
+		return
+	}
+	up := e.dialBest(host, 80)
+	if up == nil {
+		return
+	}
+	defer func() { _ = up.Close() }()
+	if _, err := up.Write(buf[:read]); err != nil {
+		return
+	}
+	e.countHit(host)
+	e.pipe(c, up)
+}
+
+// handleProxy 正向代理：CONNECT 隧道 + 明文转发
+func (e *Engine) handleProxy(c net.Conn) {
+	e.track(c)
+	defer e.untrack(c)
+	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+	buf := make([]byte, 16384)
+	read := 0
+	var headEnd int
+	for read < len(buf) {
+		n, err := c.Read(buf[read:])
+		if n > 0 {
+			read += n
+			if i := strings.Index(string(buf[:read]), "\r\n\r\n"); i >= 0 {
+				headEnd = i + 4
+				break
+			}
+			if read > 4096 {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+	head := string(buf[:headEnd])
+	lines := strings.Split(head, "\r\n")
+	if len(lines) == 0 {
+		return
+	}
+	parts := strings.Split(lines[0], " ")
+	if len(parts) < 2 {
+		return
+	}
+	method, target := parts[0], parts[1]
+
+	if strings.EqualFold(method, "CONNECT") {
+		host, portStr, err := net.SplitHostPort(target)
+		if err != nil {
+			host, portStr = target, "443"
+		}
+		port, _ := strconv.Atoi(portStr)
+		if port == 0 {
+			port = 443
+		}
+		up := e.dialBest(host, port)
+		if up == nil {
+			_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+			e.failures.Add(1)
+			return
+		}
+		defer func() { _ = up.Close() }()
+		if _, err := c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+			return
+		}
+		_ = c.SetDeadline(time.Time{})
+		if rest := buf[headEnd:read]; len(rest) > 0 {
+			if _, err := up.Write(rest); err != nil {
+				return
+			}
+		}
+		e.countHit(host)
+		e.pipe(c, up)
+		return
+	}
+
+	// 明文绝对地址请求：http://host/path
+	if !strings.HasPrefix(strings.ToLower(target), "http://") {
+		_, _ = c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
+	}
+	rest := target[len("http://"):]
+	host := rest
+	path := "/"
+	if i := strings.Index(rest, "/"); i >= 0 {
+		host = rest[:i]
+		path = rest[i:]
+	}
+	port := 80
+	if i := strings.Index(host, ":"); i >= 0 {
+		port, _ = strconv.Atoi(host[i+1:])
+		host = host[:i]
+	}
+	lines[0] = method + " " + path + " " + parts[2]
+	newHead := strings.Join(lines, "\r\n") + "\r\n"
+	up := e.dialBest(host, port)
+	if up == nil {
+		_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+		e.failures.Add(1)
+		return
+	}
+	defer func() { _ = up.Close() }()
+	_ = c.SetDeadline(time.Time{})
+	if _, err := up.Write([]byte(newHead)); err != nil {
+		return
+	}
+	if body := buf[headEnd:read]; len(body) > 0 {
+		if _, err := up.Write(body); err != nil {
+			return
+		}
+	}
+	e.countHit(host)
+	e.pipe(c, up)
+}
+
+func portName(port int) string {
+	switch port {
+	case 22:
+		return "github.com"
+	case 9418:
+		return "github.com"
+	}
+	return "github.com"
+}
+
+// dialBest 按候选顺序连接，失败自动换线
+func (e *Engine) dialBest(host string, port int) net.Conn {
+	host = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(host, ".")))
+	if host == "" {
+		return nil
+	}
+	managed := config.Match(host) || net.ParseIP(host) != nil
+	var candidates []string
+	if managed {
+		candidates = e.res.Candidates(host)
+	} else {
+		// 非加速域名（走代理的其它网站）：交给系统解析直连
+		addrs, err := net.LookupIP(host)
+		if err != nil {
+			e.failures.Add(1)
+			return nil
+		}
+		for _, a := range addrs {
+			if a.To4() != nil {
+				candidates = append(candidates, a.String())
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		e.failures.Add(1)
+		logx.Warn("转发", "%s 没有可用地址", host)
+		return nil
+	}
+	e.mu.Lock()
+	attempts := e.st.RetryAttempts
+	timeout := time.Duration(e.st.ConnectTimeout * float64(time.Second))
+	e.mu.Unlock()
+	if attempts <= 0 {
+		attempts = 3
+	}
+
+	// 并发连接前几个候选（Happy Eyeballs 思路）：取第一个成功的，避免不稳定的
+	// 首选地址把请求拖入多次超时（顺序重试最坏会等 attempts × 超时）。
+	try := attempts
+	if try > len(candidates) {
+		try = len(candidates)
+	}
+	if try < 1 {
+		try = 1
+	}
+	type res struct {
+		conn net.Conn
+		ip   string
+		cost time.Duration
+	}
+	winner := make(chan res, try)
+	for i := 0; i < try; i++ {
+		ip := candidates[i]
+		go func(ip string) {
+			start := time.Now()
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), timeout)
+			if err != nil {
+				if managed {
+					e.res.NoteFailure(host, ip, err.Error())
+				}
+				winner <- res{}
+				return
+			}
+			if tc, ok := conn.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+			}
+			winner <- res{conn: conn, ip: ip, cost: time.Since(start)}
+		}(ip)
+	}
+
+	var first net.Conn
+	var firstIP string
+	var firstCost time.Duration
+	pending := try
+	for pending > 0 {
+		r := <-winner
+		pending--
+		if r.conn == nil {
+			continue
+		}
+		if first == nil {
+			first, firstIP, firstCost = r.conn, r.ip, r.cost
+		} else {
+			// 已经有更快的，后面成功的都关掉
+			_ = r.conn.Close()
+		}
+	}
+	if first == nil {
+		e.failures.Add(1)
+		logx.Warn("转发", "%s:%d 所有候选地址都连不通，已试 %d 个", host, port, try)
+		return nil
+	}
+	if managed {
+		e.res.NoteSuccess(host, firstIP, firstCost)
+	}
+	e.tuneUpstream(first)
+	return first
+}
+
+// tuneUpstream 放大上游socket缓冲区，提升大文件下载吞吐
+func (e *Engine) tuneUpstream(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(512 * 1024)
+		_ = tc.SetWriteBuffer(512 * 1024)
+	}
+}
+
+// pipe 双向转发并统计流量
+func (e *Engine) pipe(client, upstream net.Conn) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		n, _ := io.Copy(upstream, client)
+		e.bytesUp.Add(n)
+		halfClose(upstream)
+	}()
+	go func() {
+		defer wg.Done()
+		n, _ := io.Copy(client, upstream)
+		e.bytesDown.Add(n)
+		halfClose(client)
+	}()
+	wg.Wait()
+}
+
+func halfClose(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+		return
+	}
+	_ = c.Close()
+}
+
+func (e *Engine) countHit(host string) {
+	e.hitMu.Lock()
+	e.hits[host]++
+	e.hitMu.Unlock()
+}
+
+// sniOf 从 TLS ClientHello 里取出 SNI
+func sniOf(data []byte) string {
+	if len(data) < 44 || data[0] != 0x16 {
+		return ""
+	}
+	i := 5
+	if i+4 > len(data) {
+		return ""
+	}
+	i += 4 // handshake header
+	i += 2 // client version
+	i += 32
+	if i >= len(data) {
+		return ""
+	}
+	sidLen := int(data[i])
+	i += 1 + sidLen
+	if i+2 > len(data) {
+		return ""
+	}
+	csLen := int(binary.BigEndian.Uint16(data[i : i+2]))
+	i += 2 + csLen
+	if i >= len(data) {
+		return ""
+	}
+	compLen := int(data[i])
+	i += 1 + compLen
+	if i+2 > len(data) {
+		return ""
+	}
+	extLen := int(binary.BigEndian.Uint16(data[i : i+2]))
+	i += 2
+	end := i + extLen
+	if end > len(data) {
+		end = len(data)
+	}
+	for i+4 <= end {
+		extType := binary.BigEndian.Uint16(data[i : i+2])
+		extSize := int(binary.BigEndian.Uint16(data[i+2 : i+4]))
+		i += 4
+		if i+extSize > end {
+			break
+		}
+		if extType == 0 {
+			d := data[i : i+extSize]
+			if len(d) < 5 {
+				return ""
+			}
+			j := 2
+			for j+3 <= len(d) {
+				nameType := d[j]
+				nameLen := int(binary.BigEndian.Uint16(d[j+1 : j+3]))
+				j += 3
+				if nameType == 0 && j+nameLen <= len(d) {
+					return strings.ToLower(string(d[j : j+nameLen]))
+				}
+				j += nameLen
+			}
+		}
+		i += extSize
+	}
+	return ""
+}
+
+// hostOfHTTP 从 HTTP 请求头里取 Host
+func hostOfHTTP(data []byte) string {
+	text := string(data)
+	end := strings.Index(text, "\r\n\r\n")
+	if end < 0 {
+		end = len(text)
+	}
+	lines := strings.Split(text[:end], "\r\n")
+	for _, line := range lines[1:] {
+		if len(line) > 5 && strings.EqualFold(line[:5], "Host:") {
+			h := strings.TrimSpace(line[5:])
+			if i := strings.Index(h, ":"); i >= 0 {
+				h = h[:i]
+			}
+			return strings.ToLower(strings.TrimSuffix(h, "."))
+		}
+	}
+	// 绝对地址形式（代理请求）
+	parts := strings.Split(lines[0], " ")
+	if len(parts) >= 2 && strings.Contains(parts[1], "://") {
+		rest := parts[1][strings.Index(parts[1], "://")+3:]
+		if i := strings.IndexAny(rest, "/:"); i >= 0 {
+			return strings.ToLower(rest[:i])
+		}
+		return strings.ToLower(rest)
+	}
+	return ""
+}

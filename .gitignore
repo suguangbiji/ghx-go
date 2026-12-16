@@ -1,0 +1,30 @@
+# 编译产物
+/build/bin/
+*.exe
+*.syso
+
+# 运行时数据（数据目录：设置、日志、用量记录、证书、WebView2 缓存）
+/数据/
+/数据*/
+*.log
+usage.json
+settings.json
+endpoints.json
+state.json
+cacert/
+
+# 前端依赖（本项目无 npm 构建，直接使用 frontend/dist）
+/frontend/node_modules/
+/frontend/package-lock.json
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 打包与归档产物
+/交付展示/
+*.zip

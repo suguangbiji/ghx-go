@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GHX 加速助手</title>
+<link rel="stylesheet" href="style.css?v=2.0.0">
+</head>
+<body>
+<!-- 外阴影容器：整窗白底可辨 -->
+<div class="shell">
+
+  <!-- 顶部系统栏（自绘标题栏） -->
+  <header class="titlebar" id="titlebar">
+    <div class="brand">
+      <img class="brand-icon" src="icon.png?v=2.0.0" alt="">
+      <span class="brand-name">GHX 加速助手</span>
+      <span class="ver-badge" id="verBadge">v2.9.0</span>
+    </div>
+    <div class="titlebar-right">
+      <span class="admin-badge" id="adminBadge" title="运行权限">普通模式</span>
+      <button class="win-btn" id="btnMin" title="最小化"><span></span></button>
+      <button class="win-btn close" id="btnClose" title="关闭"><span></span></button>
+    </div>
+  </header>
+
+  <div class="body">
+    <!-- 图标竖导航 -->
+    <nav class="sidebar">
+      <button class="nav-item active" data-page="dash">
+        <svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z"/></svg>
+        <span>工作台</span>
+      </button>
+      <button class="nav-item" data-page="routes">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2"/></svg>
+        <span>优选线路</span>
+      </button>
+      <button class="nav-item" data-page="settings">
+        <svg viewBox="0 0 24 24"><path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5z"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1-2.8 2.8-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21h-4v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1L4.4 17l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3v-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8L4.3 7.1 7.1 4.3l.1.1a1.6 1.6 0 0 0 1.8.3A1.6 1.6 0 0 0 10 3.2V3h4v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1 2.8 2.8-.1.1a1.6 1.6 0 0 0-.3 1.8 1.6 1.6 0 0 0 1.5 1H21v4h-.2a1.6 1.6 0 0 0-1.4 1z"/></svg>
+        <span>设置</span>
+      </button>
+      <button class="nav-item" data-page="about">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>
+        <span>关于</span>
+      </button>
+      <div class="nav-spacer"></div>
+      <button class="nav-item ghost" id="navAdmin" title="以管理员身份重启">
+        <svg viewBox="0 0 24 24"><path d="M12 3l9 5v6c0 5-3.5 6.5-9 7-5.5-.5-9-2-9-7V8z"/><path d="M12 8v6M9.5 11h5"/></svg>
+        <span>提权</span>
+      </button>
+    </nav>
+
+    <!-- 主内容区 -->
+    <main class="content">
+
+      <!-- ============ 工作台 ============ -->
+      <section class="page active" id="page-dash">
+        <div class="page-head">
+          <div>
+            <h1>工作台</h1>
+            <p class="subtitle">让 GitHub 连接更快一点，仅此而已</p>
+          </div>
+          <div class="head-status">
+            <span class="dot" id="headDot"></span>
+            <span id="headStatusText">未启动</span>
+          </div>
+        </div>
+
+        <div class="dash-grid">
+          <!-- 加速控制卡 -->
+          <div class="card hero-card">
+            <div class="hero-glow" id="heroGlow"></div>
+            <div class="hero-main">
+              <div class="power-ring" id="powerRing">
+                <button class="power-btn" id="btnToggle">
+                  <svg viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a9 9 0 1 0 11.4 0"/></svg>
+                </button>
+              </div>
+              <div class="hero-text">
+                <div class="hero-title" id="heroTitle">一键加速</div>
+                <div class="hero-desc" id="heroDesc">点击开始，让 GitHub 走更快的线路</div>
+              </div>
+            </div>
+            <div class="hero-meta">
+              <span class="chip" id="modeChip">hosts 接管</span>
+              <span class="chip alt" id="uptimeChip">未运行</span>
+            </div>
+          </div>
+
+          <!-- 数据统计卡 -->
+          <div class="card stats-card">
+            <div class="card-title">实时数据</div>
+            <div class="stats-grid">
+              <div class="stat">
+                <div class="stat-ico c-blue"><svg viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg></div>
+                <div class="stat-body"><div class="stat-num" id="statConns">0</div><div class="stat-label">连接数</div></div>
+              </div>
+              <div class="stat">
+                <div class="stat-ico c-green"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></svg></div>
+                <div class="stat-body"><div class="stat-num" id="statActive">0</div><div class="stat-label">活跃连接</div></div>
+              </div>
+              <div class="stat">
+                <div class="stat-ico c-purple"><svg viewBox="0 0 24 24"><path d="M12 3v18M7 8l5-5 5 5"/></svg></div>
+                <div class="stat-body"><div class="stat-num" id="statUp">0 B</div><div class="stat-label">上传</div></div>
+              </div>
+              <div class="stat">
+                <div class="stat-ico c-orange"><svg viewBox="0 0 24 24"><path d="M12 21V3M7 16l5 5 5-5"/></svg></div>
+                <div class="stat-body"><div class="stat-num" id="statDown">0 B</div><div class="stat-label">下载</div></div>
+              </div>
+            </div>
+            <div class="progress-wrap" id="progressWrap">
+              <div class="progress-label"><span>线路测速</span><span id="progressText">待启动</span></div>
+              <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 日志 -->
+        <div class="card log-card">
+          <div class="card-title-row">
+            <div class="card-title">运行日志</div>
+            <div class="log-actions">
+              <button class="mini-btn" id="btnCopyLog">复制</button>
+              <button class="mini-btn" id="btnClearLog">清空显示</button>
+            </div>
+          </div>
+          <div class="log-box" id="logBox"></div>
+        </div>
+      </section>
+
+      <!-- ============ 优选线路 ============ -->
+      <section class="page" id="page-routes">
+        <div class="page-head">
+          <div>
+            <h1>优选线路</h1>
+            <p class="subtitle">每个域名当前选出的最快地址，实时刷新</p>
+          </div>
+          <button class="soft-btn" id="btnRefreshRoutes">刷新</button>
+        </div>
+        <div class="card table-card">
+          <div class="route-summary">
+            <div class="rs-item"><span class="rs-num" id="routeTotal">0</span><span class="rs-label">接管域名</span></div>
+            <div class="rs-item"><span class="rs-num ok" id="routeReady">0</span><span class="rs-label">已优选</span></div>
+            <div class="rs-item"><span class="rs-num warn" id="routePending">0</span><span class="rs-label">测速中</span></div>
+          </div>
+          <div class="route-table-wrap">
+            <table class="route-table">
+              <thead><tr><th>域名</th><th>最佳地址</th><th>延迟</th><th>候选</th><th>状态</th></tr></thead>
+              <tbody id="routeBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 设置 ============ -->
+      <section class="page" id="page-settings">
+        <div class="page-head">
+          <div>
+            <h1>设置</h1>
+            <p class="subtitle">所有设置自动保存，下次打开保持原样</p>
+          </div>
+        </div>
+        <div class="settings-wrap" id="settingsWrap">
+          <!-- 由 JS 渲染 -->
+        </div>
+        <div class="settings-footer">
+          <button class="primary-btn" id="btnSaveSettings">保存设置</button>
+          <span class="save-hint" id="saveHint"></span>
+        </div>
+      </section>
+
+      <!-- ============ 关于 ============ -->
+      <section class="page" id="page-about">
+        <div class="page-head">
+          <div><h1>关于</h1><p class="subtitle">版本信息与开源致谢</p></div>
+        </div>
+        <div class="about-card card">
+          <div class="about-hero">
+            <img src="icon.png?v=2.0.0" alt="" class="about-logo">
+            <div>
+              <div class="about-appname" id="aboutAppName">GHX 加速助手</div>
+              <div class="about-version" id="aboutVersion">v2.9.0 · Go 重写美化版</div>
+            </div>
+          </div>
+          <div class="about-desc">
+            一个运行在本机的 GitHub 访问加速工具。通过把 GitHub 域名解析到本机、为每个域名挑选当下最快的连接地址并转发，改善打开页面、克隆与下载时的体验。不借助任何第三方加速服务，不改变访问内容。
+          </div>
+
+          <div class="about-section-title">开源致谢</div>
+          <div class="about-credit">
+            <p>本版本是在开源项目 <b id="aboutUpstreamName">ghx</b> 的思路基础上，使用 Go 语言重写并重新设计界面的美化版本。核心加速思路归原作者所有。</p>
+            <div class="link-row">
+              <span class="link-label">原项目地址</span>
+              <code id="aboutRepo">https://github.com/zsh-cn/ghx</code>
+              <button class="mini-btn" id="btnCopyRepo">复制</button>
+              <button class="mini-btn accent" id="btnOpenRepo">打开</button>
+            </div>
+            <p class="credit-note">原作者 <b id="aboutAuthor">zsh-cn</b> · 开源协议 <b id="aboutLicense">MIT</b> · 我们仅做修改与美化。</p>
+          </div>
+
+          <div class="about-section-title">运行环境</div>
+          <div class="env-box" id="envBox">读取中…</div>
+
+          <div class="about-footer">GHX 加速助手 · 仅用于个人学习与技术交流，请遵守当地法律法规。</div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<!-- 提示 -->
+<div class="toast" id="toast"></div>
+
+<script src="app.js?v=2.0.0"></script>
+</body>
+</html>

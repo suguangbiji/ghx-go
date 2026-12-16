@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "GHX 加速助手",
+  "outputfilename": "GHX加速助手",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "溯光",
+    "email": ""
+  },
+  "info": {
+    "companyName": "溯光",
+    "productName": "GHX 加速助手",
+    "productVersion": "2.9.0",
+    "copyright": "MIT · 基于 zsh-cn/ghx 重写与美化",
+    "comments": "GitHub access accelerator rewritten in Go"
+  }
+}
