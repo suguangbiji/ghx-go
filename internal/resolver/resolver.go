@@ -377,42 +377,17 @@ func (r *Resolver) orderedCandidates(host string, ips, ips6 []string) []string {
 // measure 测一次可用性（带一次重试，抵抗网络波动导致的误判）。
 // 返回 quality：2=真内容(2xx/3xx)，1=有 HTTP 响应但非 2xx/3xx，0=TLS 通但无响应。
 func (r *Resolver) measure(host, ip string, port int) (time.Duration, int, bool, bool) {
-	bestQ := -1
-	var bestLat time.Duration
-	sniNone := false
-	for attempt := 0; attempt < 2; attempt++ {
-		d, q, ok := r.measureOnce(host, ip, port, false)
-		if ok {
-			if q > bestQ || (q == bestQ && (bestLat == 0 || d < bestLat)) {
-				bestQ, bestLat = q, d
-			}
-			if q == 2 {
-				break // 已拿到真内容，不必再试
-			}
-		}
+	// 带域名 SNI 测一次；失败立刻改"无 SNI"测一次（应对 SNI 阻断）。
+	// 不再做重复循环：现在被墙 IP 的 TLS 无响应要等满超时，多试只会拖慢整个预热。
+	if d, q, ok := r.measureOnce(host, ip, port, false); ok {
+		return d, q, true, false
 	}
-	if bestQ < 0 {
-		// 带域名 SNI 全部失败：尝试"无 SNI"直连（应对 SNI 阻断）
-		for attempt := 0; attempt < 2; attempt++ {
-			d, q, ok := r.measureOnce(host, ip, port, true)
-			if ok {
-				sniNone = true
-				if q > bestQ || (q == bestQ && (bestLat == 0 || d < bestLat)) {
-					bestQ, bestLat = q, d
-				}
-				if q == 2 {
-					break
-				}
-			}
-		}
+	if d, q, ok := r.measureOnce(host, ip, port, true); ok {
+		return d, q, true, true
 	}
-	if bestQ < 0 {
-		return 0, 0, false, false
-	}
-	return bestLat, bestQ, true, sniNone
+	return 0, 0, false, false
 }
 
-// measureOnce 单次测量：TCP → TLS 握手 → 最小 HTTP 请求，验证是否真能拿到内容
 func (r *Resolver) measureOnce(host, ip string, port int, noSNI bool) (time.Duration, int, bool) {
 	addr := net.JoinHostPort(ip, itoa(int64(port)))
 	start := time.Now()

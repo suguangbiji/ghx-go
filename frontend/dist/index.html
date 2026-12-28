@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GHX 加速助手</title>
-<link rel="stylesheet" href="style.css?v=2.0.0">
+<link rel="stylesheet" href="style.css?v=2.1.0">
 </head>
 <body>
 <!-- 外阴影容器：整窗白底可辨 -->
@@ -13,9 +13,9 @@
   <!-- 顶部系统栏（自绘标题栏） -->
   <header class="titlebar" id="titlebar">
     <div class="brand">
-      <img class="brand-icon" src="icon.png?v=2.0.0" alt="">
+      <img class="brand-icon" src="icon.png?v=2.1.0" alt="">
       <span class="brand-name">GHX 加速助手</span>
-      <span class="ver-badge" id="verBadge">v3.0.0</span>
+      <span class="ver-badge" id="verBadge">v3.1.0</span>
     </div>
     <div class="titlebar-right">
       <span class="admin-badge" id="adminBadge" title="运行权限">普通模式</span>
@@ -115,6 +115,21 @@
           </div>
         </div>
 
+        <!-- 用量信息卡（参照原版 ghx 的用量信息） -->
+        <div class="card usage-card">
+          <div class="card-title">用量信息</div>
+          <div class="usage-now">
+            <div class="ucell"><div class="unum" id="uNowReqs">0</div><div class="ulabel">本次请求</div></div>
+            <div class="ucell"><div class="unum" id="uNowTraffic">0 B</div><div class="ulabel">本次流量</div></div>
+            <div class="ucell"><div class="unum" id="uNowTime">0 秒</div><div class="ulabel">加速时长</div></div>
+          </div>
+          <div class="usage-totals">
+            <div class="ut"><span>累计请求</span><b id="uTotalReqs">0</b></div>
+            <div class="ut"><span>累计流量</span><b id="uTotalTraffic">0 B</b></div>
+            <div class="ut"><span>累计时长</span><b id="uTotalTime">0 秒</b></div>
+          </div>
+        </div>
+
         <!-- 日志 -->
         <div class="card log-card">
           <div class="card-title-row">
@@ -176,10 +191,10 @@
         </div>
         <div class="about-card card">
           <div class="about-hero">
-            <img src="icon.png?v=2.0.0" alt="" class="about-logo">
+            <img src="icon.png?v=2.1.0" alt="" class="about-logo">
             <div>
               <div class="about-appname" id="aboutAppName">GHX 加速助手</div>
-              <div class="about-version" id="aboutVersion">v3.0.0 · Go 重写美化版</div>
+              <div class="about-version" id="aboutVersion">v3.1.0 · Go 重写美化版</div>
             </div>
           </div>
           <div class="about-desc">
@@ -212,6 +227,6 @@
 <!-- 提示 -->
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=2.0.0"></script>
+<script src="app.js?v=2.1.0"></script>
 </body>
 </html>

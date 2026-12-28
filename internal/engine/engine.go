@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -51,9 +52,9 @@ func DefaultSettings() Settings {
 		Mode:               ModeHosts,
 		DNSServers:         append([]string(nil), config.DefaultDNSServers...),
 		MaxCandidates:      8,
-		MeasureConcurrency: 6,
-		ConnectTimeout:     4,
-		SpeedTimeout:       4,
+		MeasureConcurrency: 8,
+		ConnectTimeout:     8,
+		SpeedTimeout:       3,
 		RefreshInterval:    30,
 		RetryAttempts:      3,
 		IPv6:               "auto",
@@ -83,7 +84,7 @@ func (s *Settings) Normalize() {
 	if s.MeasureConcurrency < 1 || s.MeasureConcurrency > 64 {
 		s.MeasureConcurrency = def.MeasureConcurrency
 	}
-	if s.ConnectTimeout < 1 || s.ConnectTimeout > 30 {
+	if s.ConnectTimeout < 6 || s.ConnectTimeout > 30 {
 		s.ConnectTimeout = def.ConnectTimeout
 	}
 	if s.SpeedTimeout < 1 || s.SpeedTimeout > 30 {
@@ -501,7 +502,6 @@ func (e *Engine) handleTLS(c net.Conn) {
 		if n > 0 {
 			read += n
 			host = sniOf(buf[:read])
-			// 读满一个完整 record 再决定（ClientHello 几乎总是单包）
 			if isClientHello(buf[:read]) || host != "" && read >= 200 || read >= 4096 {
 				break
 			}
@@ -522,72 +522,257 @@ func (e *Engine) handleTLS(c net.Conn) {
 		port = 9418
 	}
 	if host == "" {
-		// 没有 SNI（少见）：按 github.com 优选地址兜底
 		host = portName(port)
 	}
 	first := buf[:read]
-	up, ip := e.dialBest(host, port)
-	if up == nil {
-		return
-	}
-	defer func() { _ = up.Close() }()
 
-	// SNI 阻断应对：
-	// 1) 测速发现该 IP 需"无 SNI"才能握手 → 转发前剥离 ClientHello 的 SNI；
-	// 2) 首次转发后上游立即断开（带 SNI 被中间设备重置）→ 换"无 SNI"重试一次。
-	hello := first
-	if e.res.NeedSNIStrip(host, ip) {
-		if stripped, changed := stripClientHelloSNI(first); changed {
-			hello = stripped
-		}
+	// 候选列表（按测速质量排序）
+	cands := e.res.Candidates(host)
+	if len(cands) == 0 {
+		cands = e.lookupCandidates(host)
 	}
-	if _, err := up.Write(hello); err != nil {
+	if len(cands) == 0 {
+		e.failures.Add(1)
 		return
 	}
-	if len(hello) != len(first) {
-		logx.Info("转发", "%s 已按无 SNI 方式转发到 %s", host, ip)
+	if len(cands) > 6 {
+		cands = cands[:6]
 	}
-	// 探测上游是否秒断：带 SNI 被阻断时通常写完立即收到 RST/EOF
-	if !waitPeerAlive(up, 600*time.Millisecond) {
-		_ = up.Close()
-		up2, ip2 := e.dialBest(host, port)
-		if up2 == nil {
+
+	// 并发拨号全部候选（被墙 IP 的 dial 会超时，必须并发），
+	// 对 TCP 成功的连接依次做"发 ClientHello → 700ms 看有无数据"的活性验证。
+	// 现在线路是动态封锁（TCP 能连但 TLS 被黑洞）+ 概率性放行，单次尝试不可靠，多轮提高命中率。
+	logx.Debug("转发", "handleTLS host=%s cands=%v", host, cands)
+	for round := 0; round < 3; round++ {
+		conns := e.dialAll(host, cands, port)
+		logx.Debug("转发", "round=%d dialAll 得到 %d 个 TCP 连接", round+1, len(conns))
+		if len(conns) == 0 {
+			logx.Debug("转发", "%s 第 %d 轮：所有候选 TCP 连不通", host, round+1)
+			continue
+		}
+		for _, d := range conns {
+			up, pre, ok := e.verifyCandidate(host, d.ip, d.conn, first)
+			if ok {
+				logx.Debug("转发", "候选 %s 验证通过 pre=%d 字节，开始转发", d.ip, len(pre))
+				e.res.NoteSuccess(host, d.ip, 0)
+				e.countHit(host)
+				e.pipePre(c, up, pre)
+				return
+			}
+		}
+		logx.Debug("转发", "%s 第 %d 轮：%d 个 TCP 连接均无 TLS 响应", host, round+1, len(conns))
+	}
+	// 全部无响应：最后试一次"慢速直通"——并发拨号，取第一个 TCP 成功的持续等待
+	// （有的网络只是慢，ServerHello 要几秒才回来）。
+	if conns := e.dialAll(host, cands, port); len(conns) > 0 {
+		d := conns[0]
+		hello := first
+		if e.res.NeedSNIStrip(host, d.ip) {
+			if s2, ch := stripClientHelloSNI(first); ch {
+				hello = s2
+			}
+		}
+		if _, werr := d.conn.Write(hello); werr == nil {
+			e.countHit(host)
+			e.pipePre(c, d.conn, nil)
 			return
 		}
-		ip = ip2
-		defer func() { _ = up2.Close() }()
-		stripped, changed := stripClientHelloSNI(first)
-		if !changed {
-			// 剥离失败（不是标准 ClientHello）就原样重试一次
-			stripped = first
-		}
-		if _, err := up2.Write(stripped); err != nil {
-			return
-		}
-		logx.Info("转发", "%s 首次转发被重置，已换无 SNI 重试到 %s", host, ip)
-		e.res.MarkSNIStrip(host, ip)
+		_ = d.conn.Close()
 	}
-	e.countHit(host)
-	e.pipe(c, up)
+}
+
+type dialConn struct {
+	conn net.Conn
+	ip   string
+}
+
+// dialAll 并发拨号全部候选，收集 TCP 成功的连接（最多等 4 秒）
+func (e *Engine) dialAll(host string, cands []string, port int) []dialConn {
+	type res struct {
+		conn net.Conn
+		ip   string
+	}
+	ch := make(chan res, len(cands))
+	for _, ip := range cands {
+		go func(ip string) {
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), 4*time.Second)
+			if err != nil {
+				e.res.NoteFailure(host, ip, err.Error())
+				ch <- res{}
+				return
+			}
+			if tc, ok := conn.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+			}
+			ch <- res{conn, ip}
+		}(ip)
+	}
+	deadline := time.After(4200 * time.Millisecond)
+	var out []dialConn
+	got := 0
+	for got < len(cands) {
+		select {
+		case r := <-ch:
+			got++
+			if r.conn != nil {
+				out = append(out, dialConn{r.conn, r.ip})
+			}
+		case <-deadline:
+			return out
+		}
+	}
+	return out
+}
+
+// verifyCandidate 对一个已 TCP 连上的候选发 ClientHello，700ms 内回数据 = 可用。
+// 被 RST 时换"无 SNI"重发一次（SNI 阻断应对）。
+func (e *Engine) verifyCandidate(host, ip string, conn net.Conn, first []byte) (net.Conn, []byte, bool) {
+	hello := first
+	noSNI := e.res.NeedSNIStrip(host, ip)
+	if noSNI {
+		if s2, ch := stripClientHelloSNI(first); ch {
+			hello = s2
+		}
+	}
+	if _, err := conn.Write(hello); err != nil {
+		_ = conn.Close()
+		return nil, nil, false
+	}
+	alive, pre := waitPeerAlive(conn, 700*time.Millisecond)
+	if alive && len(pre) > 0 {
+		return conn, pre, true
+	}
+	if !alive && !noSNI {
+		// 被 RST：带 SNI 被阻断 → 换无 SNI 重发一次（同 IP 新连接）
+		if s2, ch := stripClientHelloSNI(first); ch {
+			if c2, err2 := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(443)), 3*time.Second); err2 == nil {
+				if _, werr := c2.Write(s2); werr == nil {
+					if alive2, pre2 := waitPeerAlive(c2, 700*time.Millisecond); alive2 && len(pre2) > 0 {
+						_ = conn.Close()
+						e.res.MarkSNIStrip(host, ip)
+						logx.Info("转发", "%s 带 SNI 被重置，已换无 SNI 重试到 %s", host, ip)
+						return c2, pre2, true
+					}
+				}
+				_ = c2.Close()
+			}
+		}
+	}
+	logx.Debug("转发", "候选 %s 无 TLS 响应（alive=%v），换下一个", ip, alive)
+	_ = conn.Close()
+	return nil, nil, false
+}
+
+// lookupCandidates 候选兜底：加速域名用内置 IP 提示（此时 hosts 已接管，
+// 系统 DNS 会把域名解析回 127.0.0.1，绝不能用）；非加速域名才用系统解析。
+func (e *Engine) lookupCandidates(host string) []string {
+	if net.ParseIP(host) != nil {
+		return []string{host}
+	}
+	if config.Match(host) {
+		if h := config.BuiltinHints[host]; len(h) > 0 {
+			return append([]string(nil), h...)
+		}
+	}
+	addrs, err := net.LookupIP(host)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range addrs {
+		if a.To4() != nil {
+			ip := a.String()
+			if ip == "127.0.0.1" {
+				continue // hosts 已接管时域名会解析到回环，避免自环
+			}
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+// tryCandidate 连一个候选 IP 并验证活性：
+// 发 ClientHello → 700ms 内对端回数据 = 可用；被 RST 则试"无 SNI"重发一次。
+func (e *Engine) tryCandidate(host, ip string, port int, first []byte) (net.Conn, []byte, bool) {
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
+	conn, err := net.DialTimeout("tcp", addr, 8*time.Second)
+	if err != nil {
+		e.res.NoteFailure(host, ip, err.Error())
+		return nil, nil, false
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	hello := first
+	noSNI := e.res.NeedSNIStrip(host, ip)
+	if noSNI {
+		if s2, ch := stripClientHelloSNI(first); ch {
+			hello = s2
+		}
+	}
+	if _, err := conn.Write(hello); err != nil {
+		_ = conn.Close()
+		e.res.NoteFailure(host, ip, "写入 ClientHello 失败")
+		return nil, nil, false
+	}
+	alive, pre := waitPeerAlive(conn, 700*time.Millisecond)
+	if alive && len(pre) > 0 {
+		return conn, pre, true
+	}
+	logx.Debug("转发", "候选 %s 700ms 无数据（alive=%v），换下一个", ip, alive)
+	// 被 RST/EOF：带 SNI 被阻断 → 换无 SNI 重发一次（同 IP）
+	if !alive && !noSNI {
+		if s2, ch := stripClientHelloSNI(first); ch {
+			if c2, err2 := net.DialTimeout("tcp", addr, 8*time.Second); err2 == nil {
+				if _, werr := c2.Write(s2); werr == nil {
+					if alive2, pre2 := waitPeerAlive(c2, 700*time.Millisecond); alive2 && len(pre2) > 0 {
+						_ = conn.Close()
+						e.res.MarkSNIStrip(host, ip)
+						logx.Info("转发", "%s 带 SNI 被重置，已换无 SNI 重试到 %s", host, ip)
+						return c2, pre2, true
+					}
+				}
+				_ = c2.Close()
+			}
+		}
+	}
+	_ = conn.Close()
+	e.res.NoteFailure(host, ip, "TLS 无响应")
+	return nil, nil, false
 }
 
 // waitPeerAlive 在 timeout 内观察上游是否被对端立即关闭（被阻断时典型表现为写完即断）
-func waitPeerAlive(conn net.Conn, timeout time.Duration) bool {
+// readFirstByte 等对端回第一个字节（最长 3 秒），用于对冲赛跑
+func readFirstByte(conn net.Conn) ([]byte, bool) {
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	one := make([]byte, 1)
+	n, err := conn.Read(one)
+	_ = conn.SetReadDeadline(time.Time{})
+	if n > 0 {
+		return one[:n], true
+	}
+	_ = err
+	return nil, false
+}
+
+// waitPeerAlive 在 timeout 内观察上游是否被对端立即关闭。
+// 注意：若对端已回数据，读到的字节必须原样交给客户端（pre），不能丢——否则 TLS 首字节被吞，握手必坏。
+func waitPeerAlive(conn net.Conn, timeout time.Duration) (bool, []byte) {
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	one := make([]byte, 1)
 	n, err := conn.Read(one)
 	_ = conn.SetReadDeadline(time.Time{})
+	if n > 0 {
+		return true, one[:n] // 对端活着且已回数据：保存预读字节
+	}
 	if err != nil {
-		// 真超时（io.EOF 之外的 timeout）＝对端还活着，正常
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
-			return true
+			return true, nil // 超时＝对端没关，正常（只是回得慢）
 		}
-		// EOF / RST：对端立即关闭
-		return false
+		return false, nil // EOF / RST：对端立即关闭
 	}
-	_ = n
-	return true
+	return true, nil
 }
 
 // handlePlain 80 端口明文：读请求头取 Host，再整条转发
@@ -780,15 +965,17 @@ func (e *Engine) dialBest(host string, port int) (net.Conn, string) {
 		attempts = 3
 	}
 
-	// 并发连接前几个候选（Happy Eyeballs 思路）：取第一个成功的，避免不稳定的
-	// 首选地址把请求拖入多次超时（顺序重试最坏会等 attempts × 超时）。
-	try := attempts
-	if try > len(candidates) {
-		try = len(candidates)
+	// 并发连接所有候选（Happy Eyeballs 思路）：取第一个成功的。
+	// 现在线路被墙是动态的，测速时的"快 IP"随时可能被墙，
+	// 只试前几个容易全军覆没，所以把候选全试一遍。
+	try := len(candidates)
+	if try > 8 {
+		try = 8
 	}
 	if try < 1 {
 		try = 1
 	}
+	_ = attempts
 	type res struct {
 		conn net.Conn
 		ip   string
@@ -852,7 +1039,10 @@ func (e *Engine) tuneUpstream(c net.Conn) {
 }
 
 // pipe 双向转发并统计流量
-func (e *Engine) pipe(client, upstream net.Conn) {
+func (e *Engine) pipe(client, upstream net.Conn) { e.pipePre(client, upstream, nil) }
+
+// pipePre 双向转发；downPre 是已从 upstream 预读出的字节（需先发给 client 再续传）
+func (e *Engine) pipePre(client, upstream net.Conn, downPre []byte) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -863,7 +1053,11 @@ func (e *Engine) pipe(client, upstream net.Conn) {
 	}()
 	go func() {
 		defer wg.Done()
-		n, _ := io.Copy(client, upstream)
+		var down io.Reader = upstream
+		if len(downPre) > 0 {
+			down = io.MultiReader(bytes.NewReader(downPre), upstream)
+		}
+		n, _ := io.Copy(client, down)
 		e.bytesDown.Add(n)
 		halfClose(client)
 	}()

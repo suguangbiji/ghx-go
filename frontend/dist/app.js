@@ -10,6 +10,12 @@
     const t=$('toast'); t.textContent=msg; t.classList.add('show');
     clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2200);
   }
+  function fmtDur(s){
+    s=Math.max(0,Math.floor(Number(s)||0));
+    if(s<60) return s+' 秒';
+    const h=Math.floor(s/3600), m=Math.floor(s%3600/60), ss=s%60;
+    return (h?h+' 时 ':'')+(m?m+' 分 ':'')+ss+' 秒';
+  }
   function fmtBytes(n){
     n=Number(n)||0;
     if(n<=0) return '0 B';
@@ -83,6 +89,10 @@
     $('statActive').textContent=st.active||0;
     $('statUp').textContent=fmtBytes(st.bytesUp);
     $('statDown').textContent=fmtBytes(st.bytesDown);
+    // 用量信息：本次
+    $('uNowReqs').textContent=st.conns||0;
+    $('uNowTraffic').textContent=fmtBytes((st.bytesUp||0)+(st.bytesDown||0));
+    $('uNowTime').textContent=fmtDur(st.uptimeSec||0);
     if(st.modeLabel) $('modeChip').textContent=st.modeLabel;
     if(st.running && st.uptimeSec!=null){
       const s=st.uptimeSec, h=Math.floor(s/3600), m=Math.floor(s%3600/60), ss=s%60;
@@ -103,6 +113,16 @@
     else{ab.textContent='普通模式';ab.classList.remove('admin');}
   }
   function refreshStatus(){ if(be) call(be.Status(),renderStatus); }
+  /* 累计用量（usage.json，按天保留 30 天） */
+  function refreshUsage(){
+    if(!be || !be.Usage) return;
+    call(be.Usage(),u=>{
+      if(!u) return;
+      $('uTotalReqs').textContent=u.conns||0;
+      $('uTotalTraffic').textContent=fmtBytes((u.bytesUp||0)+(u.bytesDown||0));
+      $('uTotalTime').textContent=fmtDur(u.uptimeSec||0);
+    });
+  }
 
   /* ---------- 日志 ---------- */
   function renderLog(e){
@@ -298,6 +318,8 @@
       $('logBox').innerHTML='';
       oldLogs.forEach(e=>{logs.push(e);appendLogLine(e);});
     }catch(e){console.error('init error',e);toast('初始化失败：'+e);}
+    refreshUsage();
+    setInterval(refreshUsage, 3000);
   }
 
   // Wails 就绪后初始化

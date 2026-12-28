@@ -9,7 +9,7 @@ import (
 // AppMeta 软件元信息（关于页使用）
 const (
 	AppName    = "GHX 加速助手"
-	AppVersion = "3.0.0"
+	AppVersion = "3.1.0"
 	AppEdition = "Go 重写美化版"
 	// 上游原项目（保留开源署名，本项目只是在其思路上重写与美化）
 	UpstreamRepo   = "https://github.com/zsh-cn/ghx"

@@ -89,6 +89,8 @@ func Apply(domains []string) error {
 		nl = "\n"
 	}
 	clean, _ := stripBlock(s, nl)
+	// 只在 GHX 块之外的原文里注释冲突行（块内的 127.0.0.1 行不能动）
+	clean = commentConflict(clean, domains)
 
 	var b strings.Builder
 	b.WriteString(clean)
@@ -98,13 +100,12 @@ func Apply(domains []string) error {
 	b.WriteString(beginMark + nl)
 	b.WriteString("# 本段由 GHX 加速助手维护，退出软件时会自动清理，请勿手工删除标记行" + nl)
 	for _, d := range domains {
+		// 只写 IPv4 回环（原版同款）：写 ::1 会让浏览器先试 IPv6 失败再回落，拖慢打开
 		b.WriteString("127.0.0.1 " + d + nl)
-		b.WriteString("::1 " + d + nl)
 	}
 	b.WriteString(endMark + nl)
 
-	text := commentConflict(b.String(), domains)
-	return writeHosts(text)
+	return writeHosts(b.String())
 }
 
 // Restore 去掉接管块，恢复 hosts 原样
@@ -387,3 +388,5 @@ func hiddenRun(name string, args ...string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Run()
 }
+// ReadHostsForCheck 读取 hosts 原始内容（供验证程序检查）
+func ReadHostsForCheck() (string, error) { return readHosts() }

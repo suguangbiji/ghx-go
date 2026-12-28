@@ -115,6 +115,9 @@ func (a *App) statusLoop() {
 		}
 		st := a.eng.Status()
 		a.emit("status", st)
+		if st.Running {
+			a.usage.AddUptime(1)
+		}
 
 		// 累计用量：统计增量
 		if st.Conns >= a.lastConns {
@@ -246,7 +249,7 @@ func (a *App) Logs(limit int) []logx.Entry {
 // Usage 累计用量
 func (a *App) Usage() map[string]any {
 	conns, up, down := a.usage.Total()
-	return map[string]any{"conns": conns, "bytesUp": up, "bytesDown": down}
+	return map[string]any{"conns": conns, "bytesUp": up, "bytesDown": down, "uptimeSec": a.usage.TotalUptime()}
 }
 
 // IsElevated 是否管理员

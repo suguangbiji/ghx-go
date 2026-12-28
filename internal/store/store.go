@@ -77,6 +77,33 @@ type DayUsage struct {
 	Conns     int64 `json:"conns"`
 	BytesUp   int64 `json:"bytesUp"`
 	BytesDown int64 `json:"bytesDown"`
+	UptimeSec int64 `json:"uptimeSec"`
+}
+
+// AddUptime 累计加速时长（秒）
+func (u *Usage) AddUptime(sec int64) {
+	if u.Days == nil {
+		u.Days = map[string]DayUsage{}
+	}
+	k := dayKey()
+	d := u.Days[k]
+	d.UptimeSec += sec
+	u.Days[k] = d
+	cutoff := time.Now().AddDate(0, 0, -30).Format("2006-01-02")
+	for key := range u.Days {
+		if key < cutoff {
+			delete(u.Days, key)
+		}
+	}
+}
+
+// TotalUptime 累计时长
+func (u *Usage) TotalUptime() int64 {
+	var t int64
+	for _, d := range u.Days {
+		t += d.UptimeSec
+	}
+	return t
 }
 
 func NewUsage() *Usage {
