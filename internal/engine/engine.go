@@ -493,7 +493,7 @@ func (e *Engine) handleTLS(c net.Conn) {
 	e.track(c)
 	defer e.untrack(c)
 	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
-	buf := make([]byte, 8192)
+	buf := make([]byte, 16384)
 	read := 0
 	host := ""
 	for read < len(buf) {
@@ -501,7 +501,8 @@ func (e *Engine) handleTLS(c net.Conn) {
 		if n > 0 {
 			read += n
 			host = sniOf(buf[:read])
-			if host != "" || read >= 1024 {
+			// 读满一个完整 record 再决定（ClientHello 几乎总是单包）
+			if isClientHello(buf[:read]) || host != "" && read >= 200 || read >= 4096 {
 				break
 			}
 		}
@@ -524,16 +525,69 @@ func (e *Engine) handleTLS(c net.Conn) {
 		// 没有 SNI（少见）：按 github.com 优选地址兜底
 		host = portName(port)
 	}
-	up := e.dialBest(host, port)
+	first := buf[:read]
+	up, ip := e.dialBest(host, port)
 	if up == nil {
 		return
 	}
 	defer func() { _ = up.Close() }()
-	if _, err := up.Write(buf[:read]); err != nil {
+
+	// SNI 阻断应对：
+	// 1) 测速发现该 IP 需"无 SNI"才能握手 → 转发前剥离 ClientHello 的 SNI；
+	// 2) 首次转发后上游立即断开（带 SNI 被中间设备重置）→ 换"无 SNI"重试一次。
+	hello := first
+	if e.res.NeedSNIStrip(host, ip) {
+		if stripped, changed := stripClientHelloSNI(first); changed {
+			hello = stripped
+		}
+	}
+	if _, err := up.Write(hello); err != nil {
 		return
+	}
+	if len(hello) != len(first) {
+		logx.Info("转发", "%s 已按无 SNI 方式转发到 %s", host, ip)
+	}
+	// 探测上游是否秒断：带 SNI 被阻断时通常写完立即收到 RST/EOF
+	if !waitPeerAlive(up, 600*time.Millisecond) {
+		_ = up.Close()
+		up2, ip2 := e.dialBest(host, port)
+		if up2 == nil {
+			return
+		}
+		ip = ip2
+		defer func() { _ = up2.Close() }()
+		stripped, changed := stripClientHelloSNI(first)
+		if !changed {
+			// 剥离失败（不是标准 ClientHello）就原样重试一次
+			stripped = first
+		}
+		if _, err := up2.Write(stripped); err != nil {
+			return
+		}
+		logx.Info("转发", "%s 首次转发被重置，已换无 SNI 重试到 %s", host, ip)
+		e.res.MarkSNIStrip(host, ip)
 	}
 	e.countHit(host)
 	e.pipe(c, up)
+}
+
+// waitPeerAlive 在 timeout 内观察上游是否被对端立即关闭（被阻断时典型表现为写完即断）
+func waitPeerAlive(conn net.Conn, timeout time.Duration) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	one := make([]byte, 1)
+	n, err := conn.Read(one)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		// 真超时（io.EOF 之外的 timeout）＝对端还活着，正常
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return true
+		}
+		// EOF / RST：对端立即关闭
+		return false
+	}
+	_ = n
+	return true
 }
 
 // handlePlain 80 端口明文：读请求头取 Host，再整条转发
@@ -564,7 +618,7 @@ func (e *Engine) handlePlain(c net.Conn) {
 	if host == "" {
 		return
 	}
-	up := e.dialBest(host, 80)
+	up, _ := e.dialBest(host, 80)
 	if up == nil {
 		return
 	}
@@ -620,7 +674,7 @@ func (e *Engine) handleProxy(c net.Conn) {
 		if port == 0 {
 			port = 443
 		}
-		up := e.dialBest(host, port)
+		up, _ := e.dialBest(host, port)
 		if up == nil {
 			_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			e.failures.Add(1)
@@ -660,7 +714,7 @@ func (e *Engine) handleProxy(c net.Conn) {
 	}
 	lines[0] = method + " " + path + " " + parts[2]
 	newHead := strings.Join(lines, "\r\n") + "\r\n"
-	up := e.dialBest(host, port)
+	up, _ := e.dialBest(host, port)
 	if up == nil {
 		_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 		e.failures.Add(1)
@@ -691,10 +745,10 @@ func portName(port int) string {
 }
 
 // dialBest 按候选顺序连接，失败自动换线
-func (e *Engine) dialBest(host string, port int) net.Conn {
+func (e *Engine) dialBest(host string, port int) (net.Conn, string) {
 	host = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(host, ".")))
 	if host == "" {
-		return nil
+		return nil, ""
 	}
 	managed := config.Match(host) || net.ParseIP(host) != nil
 	var candidates []string
@@ -705,7 +759,7 @@ func (e *Engine) dialBest(host string, port int) net.Conn {
 		addrs, err := net.LookupIP(host)
 		if err != nil {
 			e.failures.Add(1)
-			return nil
+			return nil, ""
 		}
 		for _, a := range addrs {
 			if a.To4() != nil {
@@ -716,7 +770,7 @@ func (e *Engine) dialBest(host string, port int) net.Conn {
 	if len(candidates) == 0 {
 		e.failures.Add(1)
 		logx.Warn("转发", "%s 没有可用地址", host)
-		return nil
+		return nil, ""
 	}
 	e.mu.Lock()
 	attempts := e.st.RetryAttempts
@@ -780,13 +834,13 @@ func (e *Engine) dialBest(host string, port int) net.Conn {
 	if first == nil {
 		e.failures.Add(1)
 		logx.Warn("转发", "%s:%d 所有候选地址都连不通，已试 %d 个", host, port, try)
-		return nil
+		return nil, ""
 	}
 	if managed {
 		e.res.NoteSuccess(host, firstIP, firstCost)
 	}
 	e.tuneUpstream(first)
-	return first
+	return first, firstIP
 }
 
 // tuneUpstream 放大上游socket缓冲区，提升大文件下载吞吐

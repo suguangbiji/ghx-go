@@ -51,6 +51,7 @@ type health struct {
 	latency  time.Duration
 	fails    int
 	cooldown time.Time
+	sniNone  bool // 该 IP 需以"无 SNI"方式才能握手（带域名 SNI 会被阻断）
 }
 
 // Row 供界面展示的一行
@@ -215,11 +216,21 @@ func (r *Resolver) refresh(host string) {
 			defer wg.Done()
 			gate <- struct{}{}
 			defer func() { <-gate }()
-			d, q, ok := r.measure(host, ip, 443)
+			d, q, ok, noSNI := r.measure(host, ip, 443)
 			if ok {
 				latMu.Lock()
 				lat[ip] = d
 				qual[ip] = q
+				if noSNI {
+					r.mu.Lock()
+					h := r.health[key(host, ip)]
+					if h != nil {
+						h.sniNone = true
+					} else {
+						r.health[key(host, ip)] = &health{latency: d, sniNone: true}
+					}
+					r.mu.Unlock()
+				}
 				latMu.Unlock()
 			}
 		}(ip)
@@ -365,11 +376,12 @@ func (r *Resolver) orderedCandidates(host string, ips, ips6 []string) []string {
 
 // measure 测一次可用性（带一次重试，抵抗网络波动导致的误判）。
 // 返回 quality：2=真内容(2xx/3xx)，1=有 HTTP 响应但非 2xx/3xx，0=TLS 通但无响应。
-func (r *Resolver) measure(host, ip string, port int) (time.Duration, int, bool) {
+func (r *Resolver) measure(host, ip string, port int) (time.Duration, int, bool, bool) {
 	bestQ := -1
 	var bestLat time.Duration
+	sniNone := false
 	for attempt := 0; attempt < 2; attempt++ {
-		d, q, ok := r.measureOnce(host, ip, port)
+		d, q, ok := r.measureOnce(host, ip, port, false)
 		if ok {
 			if q > bestQ || (q == bestQ && (bestLat == 0 || d < bestLat)) {
 				bestQ, bestLat = q, d
@@ -380,13 +392,28 @@ func (r *Resolver) measure(host, ip string, port int) (time.Duration, int, bool)
 		}
 	}
 	if bestQ < 0 {
-		return 0, 0, false
+		// 带域名 SNI 全部失败：尝试"无 SNI"直连（应对 SNI 阻断）
+		for attempt := 0; attempt < 2; attempt++ {
+			d, q, ok := r.measureOnce(host, ip, port, true)
+			if ok {
+				sniNone = true
+				if q > bestQ || (q == bestQ && (bestLat == 0 || d < bestLat)) {
+					bestQ, bestLat = q, d
+				}
+				if q == 2 {
+					break
+				}
+			}
+		}
 	}
-	return bestLat, bestQ, true
+	if bestQ < 0 {
+		return 0, 0, false, false
+	}
+	return bestLat, bestQ, true, sniNone
 }
 
 // measureOnce 单次测量：TCP → TLS 握手 → 最小 HTTP 请求，验证是否真能拿到内容
-func (r *Resolver) measureOnce(host, ip string, port int) (time.Duration, int, bool) {
+func (r *Resolver) measureOnce(host, ip string, port int, noSNI bool) (time.Duration, int, bool) {
 	addr := net.JoinHostPort(ip, itoa(int64(port)))
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", addr, r.opts.SpeedTimeout)
@@ -398,7 +425,12 @@ func (r *Resolver) measureOnce(host, ip string, port int) (time.Duration, int, b
 	if port != 443 {
 		return time.Since(start), 1, true
 	}
-	tc := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true})
+	// noSNI=false 时携带域名 SNI；true 时不发 SNI（ServerName 留空）
+	cfg := &tls.Config{InsecureSkipVerify: true}
+	if !noSNI {
+		cfg.ServerName = host
+	}
+	tc := tls.Client(conn, cfg)
 	_ = tc.SetDeadline(time.Now().Add(r.opts.SpeedTimeout))
 	if err := tc.Handshake(); err != nil {
 		return 0, 0, false
@@ -660,4 +692,24 @@ func (r *Resolver) Stop() {
 		close(r.stop)
 	}
 	r.wg.Wait()
+}
+// NeedSNIStrip 该 (host,ip) 是否需以"无 SNI"方式转发（测速时带域名 SNI 握手失败、无 SNI 成功）
+func (r *Resolver) NeedSNIStrip(host, ip string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h := r.health[key(host, ip)]
+	return h != nil && h.sniNone
+}
+
+// MarkSNISplit 运行期发现该 (host,ip) 带域名 SNI 被重置、无 SNI 可用时，记录下来供后续直用
+func (r *Resolver) MarkSNIStrip(host, ip string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h := r.health[key(host, ip)]
+	if h == nil {
+		h = &health{}
+		r.health[key(host, ip)] = h
+	}
+	h.sniNone = true
+	h.cooldown = time.Time{} // 清冷却，允许继续用
 }
