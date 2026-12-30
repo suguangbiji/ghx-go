@@ -9,7 +9,7 @@ import (
 // AppMeta 软件元信息（关于页使用）
 const (
 	AppName    = "GHX 加速助手"
-	AppVersion = "3.1.0"
+	AppVersion = "3.2.0"
 	AppEdition = "Go 重写美化版"
 	// 上游原项目（保留开源署名，本项目只是在其思路上重写与美化）
 	UpstreamRepo   = "https://github.com/zsh-cn/ghx"
@@ -78,6 +78,54 @@ var Domains = []HostEntry{
 	{"copilot-proxy.githubusercontent.com", "Copilot"},
 }
 
+// 两个回环地址：
+// raw.githubusercontent.com 等一批域名的证书和 github.com 是同一张 Fastly 证书
+// （SAN 里同时有 github.com 和 *.githubusercontent.com）。如果它们都指向 127.0.0.1，
+// Chrome 会把 github.com 的请求做 HTTP/2 连接合并、复用到那条已经连到 Fastly 的连接上，
+// Fastly 不认 github.com，于是回 "Fastly error: unknown domain: github.com"。
+// 把这一批单独指到 127.0.0.2（不同 IP → 不会合并），问题消失。
+const (
+	LoopbackMain = "127.0.0.1"
+	LoopbackAlt  = "127.0.0.2"
+)
+
+// AltLoopbackHosts 使用第二回环地址的域名（与 github.com 共用 Fastly 证书的那一批）
+var AltLoopbackHosts = map[string]bool{
+	"vscode-auth.github.com":                      true,
+	"desktop.github.com":                          true,
+	"avatars.githubusercontent.com":               true,
+	"camo.githubusercontent.com":                  true,
+	"favicons.githubusercontent.com":              true,
+	"raw.githubusercontent.com":                   true,
+	"gist.githubusercontent.com":                  true,
+	"objects.githubusercontent.com":               true,
+	"media.githubusercontent.com":                 true,
+	"user-images.githubusercontent.com":           true,
+	"private-user-images.githubusercontent.com":   true,
+	"release-assets.githubusercontent.com":        true,
+	"github-releases.githubusercontent.com":       true,
+	"github-registry-files.githubusercontent.com": true,
+	"pkg-containers.githubusercontent.com":        true,
+}
+
+// altLoopbackOff 运行期禁用第二回环（127.0.0.2:443 绑不上时退回老行为）
+var altLoopbackOff bool
+
+// DisableAltLoopback 退回统一 127.0.0.1（127.0.0.2 监听失败时调用）
+func DisableAltLoopback() { altLoopbackOff = true }
+
+// LoopbackFor 该域名在 hosts 里应指向的回环地址
+func LoopbackFor(host string) string {
+	if altLoopbackOff {
+		return LoopbackMain
+	}
+	h := strings.ToLower(host)
+	if AltLoopbackHosts[h] || strings.HasSuffix(h, ".githubusercontent.com") {
+		return LoopbackAlt
+	}
+	return LoopbackMain
+}
+
 // HostsForWrite hosts 写入时使用的精确域名（不含通配）
 func HostsForWrite() []string {
 	out := make([]string, 0, len(Domains))
@@ -134,25 +182,25 @@ func Match(host string) bool {
 
 // BuiltinHints 内置候选地址，解析失败时兜底
 var BuiltinHints = map[string][]string{
-	"github.com":                                 {"20.205.243.166", "20.27.177.113", "20.200.245.247", "20.233.83.145", "20.201.28.151", "140.82.112.3", "140.82.113.3", "140.82.114.3", "140.82.121.3"},
-	"www.github.com":                             {"140.82.112.3", "140.82.113.3", "140.82.114.3", "20.205.243.166", "20.27.177.113"},
-	"api.github.com":                             {"140.82.112.5", "140.82.113.5", "140.82.114.5", "20.205.243.168", "20.27.177.116", "20.200.245.245"},
-	"codeload.github.com":                        {"140.82.112.9", "140.82.113.9", "140.82.114.9", "20.205.243.165", "20.27.177.114"},
-	"gist.github.com":                            {"140.82.112.3", "140.82.113.3", "20.205.243.166", "20.27.177.113"},
-	"github.githubassets.com":                    {"185.199.108.154", "185.199.109.154", "185.199.110.154", "185.199.111.154"},
-	"raw.githubusercontent.com":                 {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"objects.githubusercontent.com":             {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"release-assets.githubusercontent.com":      {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"avatars.githubusercontent.com":             {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"camo.githubusercontent.com":                {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"user-images.githubusercontent.com":         {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"media.githubusercontent.com":               {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"gist.githubusercontent.com":               {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"private-user-images.githubusercontent.com":  {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"github-releases.githubusercontent.com":     {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"github.com":                                  {"20.205.243.166", "20.27.177.113", "20.200.245.247", "20.233.83.145", "20.201.28.151", "140.82.112.3", "140.82.113.3", "140.82.114.3", "140.82.121.3"},
+	"www.github.com":                              {"140.82.112.3", "140.82.113.3", "140.82.114.3", "20.205.243.166", "20.27.177.113"},
+	"api.github.com":                              {"140.82.112.5", "140.82.113.5", "140.82.114.5", "20.205.243.168", "20.27.177.116", "20.200.245.245"},
+	"codeload.github.com":                         {"140.82.112.9", "140.82.113.9", "140.82.114.9", "20.205.243.165", "20.27.177.114"},
+	"gist.github.com":                             {"140.82.112.3", "140.82.113.3", "20.205.243.166", "20.27.177.113"},
+	"github.githubassets.com":                     {"185.199.108.154", "185.199.109.154", "185.199.110.154", "185.199.111.154"},
+	"raw.githubusercontent.com":                   {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"objects.githubusercontent.com":               {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"release-assets.githubusercontent.com":        {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"avatars.githubusercontent.com":               {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"camo.githubusercontent.com":                  {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"user-images.githubusercontent.com":           {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"media.githubusercontent.com":                 {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"gist.githubusercontent.com":                  {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"private-user-images.githubusercontent.com":   {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
+	"github-releases.githubusercontent.com":       {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
 	"github-registry-files.githubusercontent.com": {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"github-cloud.s3.amazonaws.com":             {"52.216.0.0"},
-	"ghcr.io":                                   {"140.82.112.33", "140.82.113.33"},
+	"github-cloud.s3.amazonaws.com":               {"52.216.0.0"},
+	"ghcr.io":                                     {"140.82.112.33", "140.82.113.33"},
 }
 
 // DefaultDNSServers 默认解析服务（DoH 优先，UDP 兜底）

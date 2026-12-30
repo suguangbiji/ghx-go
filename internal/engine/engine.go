@@ -316,9 +316,21 @@ func (e *Engine) Start() error {
 			return fmt.Errorf("443 端口被占用，无法接管 HTTPS：%v", err)
 		}
 		listeners = append(listeners, httpsL)
+		// 第二回环 127.0.0.2:443：Fastly 共享证书那批域名（hosts 里指向它）的入口，
+		// 与 127.0.0.1 上的 github.com 隔开，避免浏览器 HTTP/2 连接合并撞上
+		// "Fastly error: unknown domain: github.com"。
+		if l2, err2 := listenOn(config.LoopbackAlt, config.HTTPSPort); err2 == nil {
+			listeners = append(listeners, l2)
+		} else {
+			logx.Warn("引擎", "127.0.0.2:443 监听失败（%v），退回统一走 127.0.0.1", err2)
+			config.DisableAltLoopback()
+		}
 		if st.ExtraPorts {
 			if l, err := listen(config.HTTPPort); err == nil {
 				listeners = append(listeners, l)
+				if l2, err2 := listenOn(config.LoopbackAlt, config.HTTPPort); err2 == nil {
+					listeners = append(listeners, l2)
+				}
 			} else {
 				logx.Warn("引擎", "80 端口不可用，HTTP 明文请求不再接管")
 			}
@@ -452,7 +464,11 @@ func (e *Engine) setMsg(m string) {
 }
 
 func listen(port int) (net.Listener, error) {
-	return net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	return listenOn(config.LoopbackMain, port)
+}
+
+func listenOn(ip string, port int) (net.Listener, error) {
+	return net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
 }
 
 func (e *Engine) track(c net.Conn) {
@@ -682,8 +698,8 @@ func (e *Engine) lookupCandidates(host string) []string {
 	for _, a := range addrs {
 		if a.To4() != nil {
 			ip := a.String()
-			if ip == "127.0.0.1" {
-				continue // hosts 已接管时域名会解析到回环，避免自环
+			if strings.HasPrefix(ip, "127.") {
+				continue // hosts 已接管时域名会解析到回环（127.0.0.1/127.0.0.2），避免自环
 			}
 			out = append(out, ip)
 		}

@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"ghx/internal/config"
 	"ghx/internal/logx"
 )
 
@@ -100,8 +101,10 @@ func Apply(domains []string) error {
 	b.WriteString(beginMark + nl)
 	b.WriteString("# 本段由 GHX 加速助手维护，退出软件时会自动清理，请勿手工删除标记行" + nl)
 	for _, d := range domains {
-		// 只写 IPv4 回环（原版同款）：写 ::1 会让浏览器先试 IPv6 失败再回落，拖慢打开
-		b.WriteString("127.0.0.1 " + d + nl)
+		// 只写 IPv4 回环（原版同款）：写 ::1 会让浏览器先试 IPv6 失败再回落，拖慢打开。
+		// Fastly 共享证书的那批域名用 127.0.0.2，和 github.com 的 127.0.0.1 隔开，
+		// 避免浏览器做 HTTP/2 连接合并（会撞上 "Fastly error: unknown domain"）。
+		b.WriteString(config.LoopbackFor(d) + " " + d + nl)
 	}
 	b.WriteString(endMark + nl)
 
@@ -388,5 +391,6 @@ func hiddenRun(name string, args ...string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Run()
 }
+
 // ReadHostsForCheck 读取 hosts 原始内容（供验证程序检查）
 func ReadHostsForCheck() (string, error) { return readHosts() }

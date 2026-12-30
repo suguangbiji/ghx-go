@@ -56,12 +56,12 @@ type health struct {
 
 // Row 供界面展示的一行
 type Row struct {
-	Host      string `json:"host"`
-	Best      string `json:"best"`
-	LatencyMS int64  `json:"latencyMs"`
-	Candidates int   `json:"candidates"`
-	State     string `json:"state"`
-	Family    string `json:"family"`
+	Host       string `json:"host"`
+	Best       string `json:"best"`
+	LatencyMS  int64  `json:"latencyMs"`
+	Candidates int    `json:"candidates"`
+	State      string `json:"state"`
+	Family     string `json:"family"`
 }
 
 // Resolver 候选地址优选与健康管理
@@ -207,6 +207,7 @@ func (r *Resolver) refresh(host string) {
 	// 并发测速（TCP 连接 + TLS 握手 + HTTP 内容验证，按质量分级）
 	lat := make(map[string]time.Duration, len(candidates))
 	qual := make(map[string]int, len(candidates))
+	imposter := make(map[string]bool) // 证书不属于该域名的 IP（DNS 污染指到的 CDN），永不入候选
 	var wg sync.WaitGroup
 	gate := make(chan struct{}, r.opts.MeasureConcurrency)
 	var latMu sync.Mutex
@@ -216,18 +217,24 @@ func (r *Resolver) refresh(host string) {
 			defer wg.Done()
 			gate <- struct{}{}
 			defer func() { <-gate }()
-			d, q, ok, noSNI := r.measure(host, ip, 443)
-			if ok {
+			pb := r.measure(host, ip, 443)
+			if pb.imposter {
 				latMu.Lock()
-				lat[ip] = d
-				qual[ip] = q
-				if noSNI {
+				imposter[ip] = true
+				latMu.Unlock()
+				return
+			}
+			if pb.ok {
+				latMu.Lock()
+				lat[ip] = pb.dur
+				qual[ip] = pb.quality
+				if pb.noSNI {
 					r.mu.Lock()
 					h := r.health[key(host, ip)]
 					if h != nil {
 						h.sniNone = true
 					} else {
-						r.health[key(host, ip)] = &health{latency: d, sniNone: true}
+						r.health[key(host, ip)] = &health{latency: pb.dur, sniNone: true}
 					}
 					r.mu.Unlock()
 				}
@@ -240,11 +247,17 @@ func (r *Resolver) refresh(host string) {
 	alive := make([]string, 0, len(candidates))
 	dead := make([]string, 0, len(candidates))
 	for _, ip := range candidates {
-		if _, ok := lat[ip]; ok {
+		if imposter[ip] {
+			continue // 冒充 IP（证书不符）直接丢弃，连备选都不当
+		}
+		if _, ok := lat[ip]; ok && qual[ip] >= 2 {
 			alive = append(alive, ip)
 		} else {
 			dead = append(dead, ip)
 		}
+	}
+	if len(imposter) > 0 {
+		logx.Debug("优选", "%s 丢弃 %d 个证书不符的冒充 IP（DNS 污染）", host, len(imposter))
 	}
 	// 先按“能不能真实拿到内容（质量）”排序，再按延迟——避免选中 403 假 IP
 	sort.SliceStable(alive, func(i, j int) bool {
@@ -376,29 +389,38 @@ func (r *Resolver) orderedCandidates(host string, ips, ips6 []string) []string {
 
 // measure 测一次可用性（带一次重试，抵抗网络波动导致的误判）。
 // 返回 quality：2=真内容(2xx/3xx)，1=有 HTTP 响应但非 2xx/3xx，0=TLS 通但无响应。
-func (r *Resolver) measure(host, ip string, port int) (time.Duration, int, bool, bool) {
-	// 带域名 SNI 测一次；失败立刻改"无 SNI"测一次（应对 SNI 阻断）。
-	// 不再做重复循环：现在被墙 IP 的 TLS 无响应要等满超时，多试只会拖慢整个预热。
-	if d, q, ok := r.measureOnce(host, ip, port, false); ok {
-		return d, q, true, false
-	}
-	if d, q, ok := r.measureOnce(host, ip, port, true); ok {
-		return d, q, true, true
-	}
-	return 0, 0, false, false
+// probe 一次测速的结果
+type probe struct {
+	dur      time.Duration
+	quality  int
+	ok       bool
+	noSNI    bool
+	imposter bool // 证书不属于该域名（DNS 污染指到的 CDN IP），永不能当候选
 }
 
-func (r *Resolver) measureOnce(host, ip string, port int, noSNI bool) (time.Duration, int, bool) {
+func (r *Resolver) measure(host, ip string, port int) probe {
+	// 带域名 SNI 测一次；失败立刻改"无 SNI"测一次（应对 SNI 阻断）。
+	if pb := r.measureOnce(host, ip, port, false); pb.ok || pb.imposter {
+		return pb
+	}
+	pb := r.measureOnce(host, ip, port, true)
+	if pb.ok {
+		pb.noSNI = true
+	}
+	return pb
+}
+
+func (r *Resolver) measureOnce(host, ip string, port int, noSNI bool) probe {
 	addr := net.JoinHostPort(ip, itoa(int64(port)))
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", addr, r.opts.SpeedTimeout)
 	if err != nil {
-		return 0, 0, false
+		return probe{}
 	}
 	defer conn.Close()
 
 	if port != 443 {
-		return time.Since(start), 1, true
+		return probe{dur: time.Since(start), quality: 1, ok: true}
 	}
 	// noSNI=false 时携带域名 SNI；true 时不发 SNI（ServerName 留空）
 	cfg := &tls.Config{InsecureSkipVerify: true}
@@ -408,24 +430,52 @@ func (r *Resolver) measureOnce(host, ip string, port int, noSNI bool) (time.Dura
 	tc := tls.Client(conn, cfg)
 	_ = tc.SetDeadline(time.Now().Add(r.opts.SpeedTimeout))
 	if err := tc.Handshake(); err != nil {
-		return 0, 0, false
+		return probe{}
+	}
+	// 证书必须是这个域名的（防 DNS 污染把域名指到别的站点）。
+	// 注意：Fastly 的证书 SAN 里也有 github.com，此法拦不住它；
+	// Fastly 那种靠下面的响应体辨认。
+	if st := tc.ConnectionState(); len(st.PeerCertificates) > 0 {
+		if err := st.PeerCertificates[0].VerifyHostname(host); err != nil {
+			return probe{imposter: true}
+		}
 	}
 	req := "GET / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
 	_ = tc.SetDeadline(time.Now().Add(r.opts.SpeedTimeout))
 	if _, werr := tc.Write([]byte(req)); werr != nil {
-		return time.Since(start), 1, true
+		return probe{dur: time.Since(start), quality: 1, ok: true}
 	}
-	line, rerr := bufio.NewReader(tc).ReadString('\n')
+	br := bufio.NewReader(tc)
+	line, rerr := br.ReadString('\n')
 	cost := time.Since(start)
 	if rerr != nil {
-		return cost, 0, true
+		return probe{dur: cost, quality: 0, ok: true}
 	}
 	code := statusCode(line)
+	// 认出"冒充 CDN"：DNS 污染会把域名指到 Fastly 等 CDN 的 IP，
+	// 这类 IP 回一页 "Fastly error: unknown domain: xxx"（HTTP 500）——
+	// 它的证书 SAN 里也可能带着域名（拦不住），只能靠页面内容认。认出就永久剔除。
+	if code >= 400 {
+		_ = tc.SetReadDeadline(time.Now().Add(800 * time.Millisecond))
+		// 响应头在前面，正文在后面：循环读到 4KB 内找关键字
+		seen := strings.ToLower(line)
+		tmp := make([]byte, 1024)
+		for i := 0; i < 8; i++ {
+			bn, berr := br.Read(tmp)
+			seen += strings.ToLower(string(tmp[:bn]))
+			if strings.Contains(seen, "fastly error") {
+				return probe{imposter: true}
+			}
+			if berr != nil {
+				break
+			}
+		}
+	}
 	q := 1
 	if code >= 200 && code < 400 {
 		q = 2
 	}
-	return cost, q, true
+	return probe{dur: cost, quality: q, ok: true}
 }
 
 // statusCode 从 "HTTP/1.1 200 OK" 这样的状态行里取出状态码
@@ -476,7 +526,12 @@ func hasIPv6Egress() bool {
 	addrs, err := net.InterfaceAddrs()
 	if err == nil {
 		for _, a := range addrs {
-			if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.To4() == nil && !ipnet.IP.IsLoopback() {
+			if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.To4() == nil {
+				ip := ipnet.IP
+				// fe80:: 链路本地 / ::1 回环都不算 IPv6 出口（本机只有 fe80，没有公网 v6）
+				if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+					continue
+				}
 				v6ok = true
 				break
 			}
@@ -668,6 +723,7 @@ func (r *Resolver) Stop() {
 	}
 	r.wg.Wait()
 }
+
 // NeedSNIStrip 该 (host,ip) 是否需以"无 SNI"方式转发（测速时带域名 SNI 握手失败、无 SNI 成功）
 func (r *Resolver) NeedSNIStrip(host, ip string) bool {
 	r.mu.Lock()
