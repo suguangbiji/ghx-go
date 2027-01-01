@@ -176,6 +176,22 @@
   }
   $('btnRefreshRoutes').addEventListener('click',()=>{loadRoutes();toast('已刷新');});
 
+  /* ---------- 切换线路 ---------- */
+  function switchLine(){
+    if(!be) return;
+    call(be.SwitchLine(), r=>{
+      if(r && r.ok){
+        toast(r.message || '已切换线路');
+        setTimeout(loadRoutes, 1500);
+        setTimeout(refreshStatus, 600);
+      } else {
+        toast((r && r.message) || '切换线路失败');
+      }
+    });
+  }
+  $('btnSwitchLine').addEventListener('click', switchLine);
+  $('btnSwitchRoutes').addEventListener('click', switchLine);
+
   /* ---------- 设置面板 ---------- */
   function seg(name,opts,cur){
     return '<div class="seg" data-seg="'+name+'">'+opts.map(o=>

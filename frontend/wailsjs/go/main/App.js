@@ -78,6 +78,10 @@ export function Stop() {
   return window['go']['main']['App']['Stop']();
 }
 
+export function SwitchLine() {
+  return window['go']['main']['App']['SwitchLine']();
+}
+
 export function Toggle() {
   return window['go']['main']['App']['Toggle']();
 }

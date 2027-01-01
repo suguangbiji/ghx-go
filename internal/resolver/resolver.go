@@ -68,13 +68,14 @@ type Row struct {
 type Resolver struct {
 	dns *dnsx.Resolver
 
-	mu       sync.Mutex
-	opts     Options
-	order    map[string][]string
-	elapsed  map[string]time.Duration // host|ip -> latency
-	health   map[string]*health       // host|ip -> health
-	best     map[string]string
-	inflight map[string]chan struct{}
+	mu         sync.Mutex
+	opts       Options
+	order      map[string][]string
+	elapsed    map[string]time.Duration // host|ip -> latency
+	health     map[string]*health       // host|ip -> health
+	best       map[string]string
+	inflight   map[string]chan struct{}
+	refreshing map[string]bool
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -84,14 +85,15 @@ type Resolver struct {
 // New 创建优选器
 func New(dns *dnsx.Resolver, opts Options) *Resolver {
 	return &Resolver{
-		dns:      dns,
-		opts:     opts.norm(),
-		order:    map[string][]string{},
-		elapsed:  map[string]time.Duration{},
-		health:   map[string]*health{},
-		best:     map[string]string{},
-		inflight: map[string]chan struct{}{},
-		stop:     make(chan struct{}),
+		dns:        dns,
+		opts:       opts.norm(),
+		order:      map[string][]string{},
+		elapsed:    map[string]time.Duration{},
+		health:     map[string]*health{},
+		best:       map[string]string{},
+		inflight:   map[string]chan struct{}{},
+		refreshing: map[string]bool{},
+		stop:       make(chan struct{}),
 	}
 }
 
@@ -743,4 +745,64 @@ func (r *Resolver) MarkSNIStrip(host, ip string) {
 	}
 	h.sniNone = true
 	h.cooldown = time.Time{} // 清冷却，允许继续用
+}
+
+// RefreshAsync 异步重新测速一个域名（同域名同时只跑一次）
+func (r *Resolver) RefreshAsync(host string) {
+	host = normHost(host)
+	r.mu.Lock()
+	if r.refreshing[host] {
+		r.mu.Unlock()
+		return
+	}
+	r.refreshing[host] = true
+	r.mu.Unlock()
+	go func() {
+		defer func() {
+			r.mu.Lock()
+			delete(r.refreshing, host)
+			r.mu.Unlock()
+		}()
+		r.refresh(host)
+	}()
+}
+
+// SwitchLine 手动换线：把每个域名当前排首位的地址挪到末尾（立刻避开它），
+// 解除所有冷却，并在后台重新测速一轮。返回被换掉的域名数。
+func (r *Resolver) SwitchLine(hosts []string) int {
+	r.mu.Lock()
+	moved := 0
+	now := time.Now()
+	for _, h := range hosts {
+		h = normHost(h)
+		order := r.order[h]
+		if len(order) == 0 {
+			continue
+		}
+		// 解除冷却：让所有候选重新可用
+		for _, ip := range order {
+			if hh := r.health[key(h, ip)]; hh != nil {
+				hh.cooldown = time.Time{}
+				hh.fails = 0
+			}
+		}
+		if len(order) > 1 {
+			first := order[0]
+			order = append(order[1:], first)
+			r.order[h] = order
+			r.best[h] = order[0]
+			// 被换下的那条先冷一会儿，避免立刻又被选回来
+			if hh := r.health[key(h, first)]; hh != nil {
+				hh.cooldown = now.Add(60 * time.Second)
+			}
+			moved++
+		}
+	}
+	r.mu.Unlock()
+
+	// 后台重新测速，拿到最新排序
+	for _, h := range hosts {
+		r.RefreshAsync(h)
+	}
+	return moved
 }

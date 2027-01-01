@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GHX 加速助手</title>
-<link rel="stylesheet" href="style.css?v=2.2.0">
+<link rel="stylesheet" href="style.css?v=2.3.0">
 </head>
 <body>
 <!-- 外阴影容器：整窗白底可辨 -->
@@ -13,9 +13,9 @@
   <!-- 顶部系统栏（自绘标题栏） -->
   <header class="titlebar" id="titlebar">
     <div class="brand">
-      <img class="brand-icon" src="icon.png?v=2.2.0" alt="">
+      <img class="brand-icon" src="icon.png?v=2.3.0" alt="">
       <span class="brand-name">GHX 加速助手</span>
-      <span class="ver-badge" id="verBadge">v3.2.0</span>
+      <span class="ver-badge" id="verBadge">v3.3.0</span>
     </div>
     <div class="titlebar-right">
       <span class="admin-badge" id="adminBadge" title="运行权限">普通模式</span>
@@ -84,6 +84,10 @@
             <div class="hero-meta">
               <span class="chip" id="modeChip">hosts 接管</span>
               <span class="chip alt" id="uptimeChip">未运行</span>
+              <button class="switch-line-btn" id="btnSwitchLine" title="觉得变慢了？点这里换一条线路（不用停止再加速）">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3l4 4-4 4"/><path d="M20 7H8"/><path d="M8 21l-4-4 4-4"/><path d="M4 17h12"/></svg>
+                切换线路
+              </button>
             </div>
           </div>
 
@@ -150,7 +154,10 @@
             <h1>优选线路</h1>
             <p class="subtitle">每个域名当前选出的最快地址，实时刷新</p>
           </div>
-          <button class="soft-btn" id="btnRefreshRoutes">刷新</button>
+          <div class="head-actions">
+            <button class="soft-btn accent" id="btnSwitchRoutes" title="把每个域名的线路换到下一条并重新测速">⇄ 切换线路</button>
+            <button class="soft-btn" id="btnRefreshRoutes">刷新</button>
+          </div>
         </div>
         <div class="card table-card">
           <div class="route-summary">
@@ -191,10 +198,10 @@
         </div>
         <div class="about-card card">
           <div class="about-hero">
-            <img src="icon.png?v=2.2.0" alt="" class="about-logo">
+            <img src="icon.png?v=2.3.0" alt="" class="about-logo">
             <div>
               <div class="about-appname" id="aboutAppName">GHX 加速助手</div>
-              <div class="about-version" id="aboutVersion">v3.2.0 · Go 重写美化版</div>
+              <div class="about-version" id="aboutVersion">v3.3.0 · Go 重写美化版</div>
             </div>
           </div>
           <div class="about-desc">
@@ -227,6 +234,6 @@
 <!-- 提示 -->
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=2.2.0"></script>
+<script src="app.js?v=2.3.0"></script>
 </body>
 </html>

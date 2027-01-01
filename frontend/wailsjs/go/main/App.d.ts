@@ -42,6 +42,8 @@ export function Status():Promise<engine.Status>;
 
 export function Stop():Promise<Record<string, any>>;
 
+export function SwitchLine():Promise<Record<string, any>>;
+
 export function Toggle():Promise<boolean>;
 
 export function Usage():Promise<Record<string, any>>;

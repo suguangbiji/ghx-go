@@ -145,16 +145,16 @@ func (a *App) persistUsage() {
 // GetMeta 软件元信息（关于页）
 func (a *App) GetMeta() map[string]string {
 	return map[string]string{
-		"appName":       config.AppName,
-		"version":       config.AppVersion,
-		"edition":       config.AppEdition,
-		"upstreamRepo":  config.UpstreamRepo,
-		"upstreamName":  config.UpstreamName,
+		"appName":        config.AppName,
+		"version":        config.AppVersion,
+		"edition":        config.AppEdition,
+		"upstreamRepo":   config.UpstreamRepo,
+		"upstreamName":   config.UpstreamName,
 		"upstreamAuthor": config.UpstreamAuthor,
-		"license":       config.License,
-		"dataDir":       store.Dir(),
-		"goVersion":     runtimelib.Version(),
-		"os":            runtimelib.GOOS + "/" + runtimelib.GOARCH,
+		"license":        config.License,
+		"dataDir":        store.Dir(),
+		"goVersion":      runtimelib.Version(),
+		"os":             runtimelib.GOOS + "/" + runtimelib.GOARCH,
 	}
 }
 
@@ -228,6 +228,18 @@ func (a *App) Stop() map[string]any {
 	}
 	_ = a.eng.Stop()
 	return map[string]any{"ok": true, "message": "已停止"}
+}
+
+// SwitchLine 手动切换线路（把每个域名当前首选地址挪后，并后台重新测速）
+func (a *App) SwitchLine() map[string]any {
+	if a.eng == nil {
+		return map[string]any{"ok": false, "message": "引擎未就绪"}
+	}
+	if !a.eng.Running() {
+		return map[string]any{"ok": false, "message": "还没启动加速"}
+	}
+	n := a.eng.SwitchLine()
+	return map[string]any{"ok": true, "switched": n, "message": fmt.Sprintf("已切换 %d 个域名的线路，正在重新测速", n)}
 }
 
 // Rows 候选线路表

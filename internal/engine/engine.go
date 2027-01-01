@@ -227,6 +227,14 @@ func (e *Engine) Rows() []resolver.Row {
 	return e.res.Rows(config.HostsForWrite())
 }
 
+// SwitchLine 手动换线：把每个域名当前的首选地址挪后、解除冷却，并后台重新测速。
+// 返回换掉的域名数量。
+func (e *Engine) SwitchLine() int {
+	n := e.res.SwitchLine(config.HostsForWrite())
+	logx.Info("引擎", "已手动切换线路：%d 个域名已换到下一条候选，正在后台重新测速", n)
+	return n
+}
+
 // Logs 供界面拉取日志
 func (e *Engine) Status() Status {
 	e.mu.Lock()
@@ -578,6 +586,8 @@ func (e *Engine) handleTLS(c net.Conn) {
 		}
 		logx.Debug("转发", "%s 第 %d 轮：%d 个 TCP 连接均无 TLS 响应", host, round+1, len(conns))
 	}
+	// 所有候选都失败了：后台重新测速这个域名，下一笔请求就能换到新线路
+	e.res.RefreshAsync(host)
 	// 全部无响应：最后试一次"慢速直通"——并发拨号，取第一个 TCP 成功的持续等待
 	// （有的网络只是慢，ServerHello 要几秒才回来）。
 	if conns := e.dialAll(host, cands, port); len(conns) > 0 {
@@ -676,6 +686,9 @@ func (e *Engine) verifyCandidate(host, ip string, conn net.Conn, first []byte) (
 	}
 	logx.Debug("转发", "候选 %s 无 TLS 响应（alive=%v），换下一个", ip, alive)
 	_ = conn.Close()
+	// 关键：验证失败要记一笔，把这条线路后移并冷却——否则它一直排在前面，
+	// 后面每个新连接都撞它，表现为"刚开时正常、过一会就不行了"。
+	e.res.NoteFailure(host, ip, "TLS 无响应")
 	return nil, nil, false
 }
 
